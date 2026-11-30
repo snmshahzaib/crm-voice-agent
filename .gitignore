@@ -1,0 +1,17 @@
+# Secrets. The OpenRouter key lives here and is never committed.
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Node
+node_modules/
+dist/
+
+# Playwright and probe output
+.playwright/
+phase0/findings/*.json

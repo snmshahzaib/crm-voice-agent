@@ -1,0 +1,19 @@
+[project]
+name = "crm-voice-agent"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Shahzaib Nadeem", email = "61820487+snmshahzaib@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "playwright>=1.65.2",
+]
+
+[project.scripts]
+crm-voice-agent = "crm_voice_agent:main"
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14.0"]
+build-backend = "uv_build"
