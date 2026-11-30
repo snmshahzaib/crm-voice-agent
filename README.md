@@ -32,6 +32,12 @@ brew install cloudflared
 ./run-public.sh                 # prints the public URL
 ```
 
+Verified working through the tunnel: `wss://` upgrades, login against the real
+CRM, and 18 live frames. The URL lives only while `run-public.sh` runs, which
+suits a scheduled demo; **Cloud Run** is the permanent option — the image
+already listens on `$PORT` and needs no volume — and is not provisioned,
+because it requires billing to be enabled.
+
 ## Try these three things
 
 The employer's evaluation is conversation, task completion, and interruption —
