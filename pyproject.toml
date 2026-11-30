@@ -1,19 +1,27 @@
 [project]
 name = "crm-voice-agent"
 version = "0.1.0"
-description = "Add your description here"
+description = "Voice-driven agent that creates a contact in EspoCRM through real browser automation"
 readme = "README.md"
 authors = [
-    { name = "Shahzaib Nadeem", email = "61820487+snmshahzaib@users.noreply.github.com" }
+    { name = "Shahzaib Nadeem", email = "61820487+snmshahzaib@users.noreply.github.com" },
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "playwright>=1.65.2",
+    "playwright>=1.49",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "httpx>=0.27",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
 ]
 
-[project.scripts]
-crm-voice-agent = "crm_voice_agent:main"
+[dependency-groups]
+dev = ["pytest>=8.3", "pytest-asyncio>=0.24"]
 
-[build-system]
-requires = ["uv_build>=0.13.8,<0.14.0"]
-build-backend = "uv_build"
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+# No build backend: this is an application run with `uvicorn app.main:app`,
+# not a library that anything installs.
