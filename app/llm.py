@@ -40,7 +40,9 @@ class ToolCall:
 
 @dataclass
 class Completion:
-    text: str
+    # Defaults to empty: a response that is only tool calls carries no prose,
+    # and that is the common case rather than an edge one.
+    text: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     model: str = ""
 

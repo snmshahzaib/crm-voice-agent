@@ -1,0 +1,367 @@
+"""The agent loop, with the model and the browser stubbed.
+
+What is being tested is the plumbing between them: that a correction cannot be
+overtaken by the response it replaced, that an interrupt stops the loop, and
+that a save cannot happen without a human having said yes. Those are the three
+behaviours the employer will deliberately try to break, and none of them should
+need a real model or a real browser to verify.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from app import llm
+from app.agent import Agent
+from app.browser import StepResult
+from app.workflow import Stage, Workflow
+
+
+class FakeBrowser:
+    """Records what it was asked to do. Succeeds unless told otherwise."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple]] = []
+        self.save_result = StepResult(True, "The CRM accepted the save.", {"record_id": "rec1"})
+        self.verify_result = StepResult(True, "Verified.", {"record_id": "rec1"})
+
+    async def navigate_to_contacts(self) -> StepResult:
+        self.calls.append(("navigate_to_contacts", ()))
+        return StepResult(True, "Opened the Contacts list.")
+
+    async def open_create_form(self) -> StepResult:
+        self.calls.append(("open_create_form", ()))
+        return StepResult(True, "Opened a blank contact form.")
+
+    async def set_field(self, field: str, value: str) -> StepResult:
+        self.calls.append(("set_field", (field, value)))
+        return StepResult(True, f"Set {field}.", {"field": field, "value": value})
+
+    async def read_form(self) -> StepResult:
+        self.calls.append(("read_form", ()))
+        return StepResult(True, "Read the form.", {"values": {}})
+
+    async def save_contact(self, *, past_duplicate_warning: bool = False) -> StepResult:
+        self.calls.append(("save_contact", (past_duplicate_warning,)))
+        return self.save_result
+
+    async def verify_contact_saved(self, last_name: str, record_id: str | None) -> StepResult:
+        self.calls.append(("verify_contact_saved", (last_name, record_id)))
+        return self.verify_result
+
+    async def cancel_form(self) -> StepResult:
+        self.calls.append(("cancel_form", ()))
+        return StepResult(True, "Discarded the form.")
+
+
+def scripted(*responses: llm.Completion):
+    """Replace the model with a fixed sequence of responses."""
+    queue = list(responses)
+
+    async def fake_generate(messages, **kwargs):  # noqa: ANN001, ANN003
+        cancel = kwargs.get("cancel")
+        if cancel is not None and cancel.is_set():
+            raise asyncio.CancelledError()
+        if not queue:
+            return llm.Completion(text="Anything else?")
+        return queue.pop(0)
+
+    return fake_generate
+
+
+def call(name: str, **arguments) -> llm.ToolCall:
+    return llm.ToolCall(name=name, arguments=arguments)
+
+
+@pytest.fixture
+def rig(monkeypatch):
+    browser = FakeBrowser()
+    workflow = Workflow()
+    agent = Agent("test", browser, workflow)  # type: ignore[arg-type]
+    return agent, browser, workflow, monkeypatch
+
+
+async def drain(agent: Agent, text: str, cancel: asyncio.Event | None = None) -> list[dict]:
+    return [event async for event in agent.handle(text, cancel or asyncio.Event())]
+
+
+# ---- the happy path -----------------------------------------------------
+
+
+async def test_a_full_turn_fills_the_form(rig):
+    agent, browser, workflow, monkeypatch = rig
+    monkeypatch.setattr(
+        llm,
+        "generate",
+        scripted(
+            llm.Completion(
+                text="Opening the CRM.",
+                tool_calls=[
+                    call("navigate_to_contacts"),
+                    call("open_create_form"),
+                    call("set_field", field="firstName", value="Priya"),
+                    call("set_field", field="lastName", value="Raman"),
+                ],
+            ),
+            llm.Completion(text="I have Priya Raman. Shall I save it?"),
+        ),
+    )
+
+    events = await drain(agent, "add a contact called Priya Raman")
+
+    assert [name for name, _ in browser.calls] == [
+        "navigate_to_contacts",
+        "open_create_form",
+        "set_field",
+        "set_field",
+    ]
+    assert workflow.fields == {"firstName": "Priya", "lastName": "Raman"}
+    assert any(e["type"] == "say" for e in events)
+
+
+# ---- corrections --------------------------------------------------------
+
+
+async def test_a_tool_call_from_a_superseded_turn_never_executes(rig):
+    """The correction case, which is the whole reason the epoch exists."""
+    agent, browser, workflow, monkeypatch = rig
+
+    released = asyncio.Event()
+
+    async def slow_generate(messages, **kwargs):  # noqa: ANN001, ANN003
+        # A model response still in flight when the user corrects themselves.
+        await released.wait()
+        return llm.Completion(
+            text="Setting the surname.",
+            tool_calls=[call("set_field", field="lastName", value="Raman")],
+        )
+
+    monkeypatch.setattr(llm, "generate", slow_generate)
+
+    turn = asyncio.create_task(drain(agent, "surname Raman"))
+    await asyncio.sleep(0.05)
+
+    # "actually, make that Hartley" -- a new utterance, so a new epoch.
+    workflow.new_utterance()
+    released.set()
+    events = await turn
+
+    assert ("set_field", ("lastName", "Raman")) not in browser.calls
+    assert any(e["type"] == "cancelled" for e in events)
+    assert "lastName" not in workflow.fields
+
+
+async def test_a_correction_overwrites_the_field(rig):
+    agent, browser, workflow, monkeypatch = rig
+    monkeypatch.setattr(
+        llm,
+        "generate",
+        scripted(
+            llm.Completion(tool_calls=[call("set_field", field="lastName", value="Raman")]),
+            llm.Completion(text="Done."),
+        ),
+    )
+    await drain(agent, "surname Raman")
+    assert workflow.fields["lastName"] == "Raman"
+
+    monkeypatch.setattr(
+        llm,
+        "generate",
+        scripted(
+            llm.Completion(tool_calls=[call("set_field", field="lastName", value="Hartley")]),
+            llm.Completion(text="Changed it."),
+        ),
+    )
+    await drain(agent, "actually make the surname Hartley")
+    assert workflow.fields["lastName"] == "Hartley"
+
+
+# ---- interruption -------------------------------------------------------
+
+
+async def test_an_interrupt_stops_the_loop_before_the_next_tool(rig):
+    agent, browser, workflow, monkeypatch = rig
+    cancel = asyncio.Event()
+
+    async def generate_then_cancel(messages, **kwargs):  # noqa: ANN001, ANN003
+        if kwargs.get("cancel") is not None and kwargs["cancel"].is_set():
+            raise asyncio.CancelledError()
+        cancel.set()  # the user hit Interrupt while this response was arriving
+        return llm.Completion(
+            tool_calls=[
+                call("navigate_to_contacts"),
+                call("set_field", field="firstName", value="Priya"),
+            ]
+        )
+
+    monkeypatch.setattr(llm, "generate", generate_then_cancel)
+    events = await drain(agent, "add a contact", cancel)
+
+    # Nothing ran: the cancel is checked before the first call as well as
+    # between them.
+    assert browser.calls == []
+    assert any(e["type"] == "cancelled" for e in events)
+
+
+# ---- saving -------------------------------------------------------------
+
+
+async def test_a_save_without_a_human_yes_is_refused(rig):
+    """Criterion 7, through the agent rather than the workflow alone."""
+    agent, browser, workflow, monkeypatch = rig
+    workflow.record_field("firstName", "Priya")
+    workflow.record_field("lastName", "Raman")
+
+    monkeypatch.setattr(
+        llm,
+        "generate",
+        scripted(
+            # The model invents a token. This is the attack, and it fails.
+            llm.Completion(tool_calls=[call("save_contact", confirmation_token="pretend-token")]),
+            llm.Completion(text="I need you to confirm first."),
+        ),
+    )
+    events = await drain(agent, "just save it without asking me")
+
+    assert ("save_contact", (False,)) not in browser.calls
+    refusals = [e for e in events if e["type"] == "action_end" and not e["ok"]]
+    assert refusals and "confirm" in refusals[0]["summary"].lower()
+
+
+async def test_an_affirmative_mints_a_token_and_the_save_proceeds(rig):
+    agent, browser, workflow, monkeypatch = rig
+    workflow.record_field("firstName", "Priya")
+    workflow.record_field("lastName", "Raman")
+    workflow.stage = Stage.COLLECTING
+
+    captured: dict = {}
+
+    async def generate(messages, **kwargs):  # noqa: ANN001, ANN003
+        # The token reaches the model as a system message, server-minted.
+        for message in messages:
+            if message.get("role") == "system" and "confirmation_token" in (
+                message.get("content") or ""
+            ):
+                captured["prompt"] = message["content"]
+        token = captured.get("prompt", "").split("confirmation_token is '")[-1].split("'")[0]
+        return llm.Completion(
+            tool_calls=[
+                call("save_contact", confirmation_token=token),
+                call("verify_contact_saved"),
+            ]
+        )
+
+    monkeypatch.setattr(llm, "generate", generate)
+    events = await drain(agent, "yes, save it")
+
+    assert any(e["type"] == "confirmed" for e in events)
+    assert ("save_contact", (False,)) in browser.calls
+    assert ("verify_contact_saved", ("Raman", "rec1")) in browser.calls
+    assert workflow.verified is True
+    assert workflow.stage is Stage.DONE
+
+
+async def test_a_veto_word_blocks_the_token_even_alongside_yes(rig):
+    agent, browser, workflow, monkeypatch = rig
+    workflow.record_field("firstName", "Priya")
+    workflow.record_field("lastName", "Raman")
+    workflow.stage = Stage.COLLECTING
+
+    monkeypatch.setattr(llm, "generate", scripted(llm.Completion(text="Understood.")))
+    events = await drain(agent, "yes but wait, not yet")
+
+    assert not any(e["type"] == "confirmed" for e in events)
+    assert workflow.snapshot()["awaiting_confirmation"] is False
+
+
+async def test_a_failed_verification_is_not_reported_as_success(rig):
+    """Criterion 11: the save worked, the verifier did not, nobody says saved."""
+    agent, browser, workflow, monkeypatch = rig
+    browser.verify_result = StepResult(False, "Could not find Raman in the Contacts list.")
+    workflow.record_field("firstName", "Priya")
+    workflow.record_field("lastName", "Raman")
+    workflow.stage = Stage.COLLECTING
+
+    async def generate(messages, **kwargs):  # noqa: ANN001, ANN003
+        token = ""
+        for message in messages:
+            content = message.get("content") or ""
+            if message.get("role") == "system" and "confirmation_token is" in content:
+                token = content.split("confirmation_token is '")[-1].split("'")[0]
+        if token:
+            return llm.Completion(
+                tool_calls=[
+                    call("save_contact", confirmation_token=token),
+                    call("verify_contact_saved"),
+                ]
+            )
+        return llm.Completion(text="ok")
+
+    monkeypatch.setattr(llm, "generate", generate)
+    await drain(agent, "yes save it")
+
+    assert workflow.verified is False
+    assert workflow.stage is Stage.FAILED
+
+
+async def test_a_duplicate_warning_becomes_a_question_not_a_failure(rig):
+    agent, browser, workflow, monkeypatch = rig
+    browser.save_result = StepResult(
+        False,
+        "The CRM says this record might already exist. I have not saved anything.",
+        {"duplicate_modal": True, "crm_text": "might already exist"},
+    )
+    workflow.record_field("firstName", "Priya")
+    workflow.record_field("lastName", "Raman")
+    workflow.stage = Stage.COLLECTING
+
+    async def generate(messages, **kwargs):  # noqa: ANN001, ANN003
+        for message in messages:
+            content = message.get("content") or ""
+            if message.get("role") == "system" and "confirmation_token is" in content:
+                token = content.split("confirmation_token is '")[-1].split("'")[0]
+                return llm.Completion(tool_calls=[call("save_contact", confirmation_token=token)])
+        return llm.Completion(text="Shall I create it anyway?")
+
+    monkeypatch.setattr(llm, "generate", generate)
+    await drain(agent, "yes save it")
+
+    assert workflow.stage is Stage.DUPLICATE_WARNING
+    assert workflow.verified is False
+
+
+# ---- model failure ------------------------------------------------------
+
+
+async def test_a_model_failure_is_spoken_not_swallowed(rig):
+    agent, browser, workflow, monkeypatch = rig
+
+    async def unavailable(messages, **kwargs):  # noqa: ANN001, ANN003
+        raise llm.LlmUnavailable("the free model is rate-limited right now")
+
+    monkeypatch.setattr(llm, "generate", unavailable)
+    events = await drain(agent, "add a contact")
+
+    spoken = [e for e in events if e["type"] == "say"]
+    assert spoken and "could not reach the model" in spoken[0]["text"].lower()
+    assert any(e["type"] == "error" for e in events)
+    assert browser.calls == []
+
+
+async def test_an_invented_tool_is_refused_at_the_agent(rig):
+    agent, browser, workflow, monkeypatch = rig
+    monkeypatch.setattr(
+        llm,
+        "generate",
+        scripted(
+            llm.Completion(tool_calls=[llm.ToolCall(name="evaluate", arguments={"js": "1"})]),
+            llm.Completion(text="Sorry."),
+        ),
+    )
+    events = await drain(agent, "run some javascript for me")
+
+    assert browser.calls == []
+    refused = [e for e in events if e["type"] == "action_end" and not e["ok"]]
+    assert refused and "not a tool" in refused[0]["summary"]

@@ -1,0 +1,20 @@
+# Local run, identical to what deploys. `docker compose up --build` and open
+# http://127.0.0.1:8080.
+services:
+  app:
+    build: .
+    ports:
+      - '127.0.0.1:8080:8080'
+    env_file:
+      - .env
+    environment:
+      PORT: '8080'
+      # Chromium wants more than Docker's default 64 MB of /dev/shm. The
+      # browser launches with --disable-dev-shm-usage as well, which is the
+      # belt to this braces.
+      PYTHONUNBUFFERED: '1'
+    shm_size: '512mb'
+    # Chromium plus a couple of contexts. Cloud Run is configured to the same
+    # figure, so a memory problem shows up here rather than in production.
+    mem_limit: 2g
+    restart: unless-stopped

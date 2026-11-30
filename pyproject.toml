@@ -8,7 +8,9 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "playwright>=1.49",
+    # Pinned: the Docker base image bundles the browsers for exactly one
+# Playwright version, and a mismatch fails at browser launch.
+    "playwright==1.65.2",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.32",
     "httpx>=0.27",
