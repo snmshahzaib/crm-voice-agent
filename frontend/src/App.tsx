@@ -15,6 +15,20 @@ const STAGE_LABEL: Record<string, string> = {
   failed: 'Failed',
 };
 
+/** Plain language, for a reviewer who has not read any of this code. */
+const STAGE_HELP: Record<string, string> = {
+  idle: 'Nothing started yet. Say what you want added.',
+  contacts_open: 'The Contacts list is open in the browser on the left.',
+  form_open: 'A blank contact form is open and ready to fill.',
+  collecting: 'Filling in the form. Tell it anything that is missing or wrong.',
+  awaiting_confirmation: 'It has read the details back and is waiting for you to say yes.',
+  saving: 'Pressing Save in the CRM.',
+  duplicate_warning: 'The CRM thinks this contact may already exist. Nothing has been saved.',
+  verifying: 'Searching the CRM to check the contact is really there.',
+  done: 'Found in the CRM. This is confirmed, not assumed.',
+  failed: 'Something did not work. Nothing is being claimed as saved.',
+};
+
 const FIELD_LABEL: Record<string, string> = {
   firstName: 'First name',
   lastName: 'Last name',
@@ -90,13 +104,42 @@ export default function App() {
 
           <div className="transcript" aria-live="polite">
             {agent.turns.length === 0 && (
-              <div className="empty">
-                <p>
-                  Try: <em>“Add a contact called Priya Raman, email priya@example.invalid.”</em>
+              <div className="onboarding">
+                <p className="lede">
+                  Press <strong>Start talking</strong> and say what you want. It drives the real
+                  CRM on the right.
                 </p>
-                <p className="hint">
-                  Then correct it mid-way — <em>“actually make the surname Hartley”</em> — or talk
-                  over it while it speaks.
+                <ol>
+                  <li>
+                    <span className="num">1</span>
+                    <div>
+                      <strong>Just ask.</strong>
+                      <em>“Add a contact called Priya Raman, email priya@example.invalid.”</em>
+                      <span className="note">Leave out the surname and it will ask, not guess.</span>
+                    </div>
+                  </li>
+                  <li>
+                    <span className="num">2</span>
+                    <div>
+                      <strong>Change your mind.</strong>
+                      <em>“Actually, make the surname Hartley.”</em>
+                      <span className="note">Interrupt it mid-sentence — it stops and listens.</span>
+                    </div>
+                  </li>
+                  <li>
+                    <span className="num">3</span>
+                    <div>
+                      <strong>Say yes.</strong>
+                      <em>“Yes, save it.”</em>
+                      <span className="note">
+                        It will not save until you do, then it checks the CRM before telling you it
+                        worked.
+                      </span>
+                    </div>
+                  </li>
+                </ol>
+                <p className="note">
+                  No microphone? Type in the box below instead — it does the same thing.
                 </p>
               </div>
             )}
@@ -198,6 +241,8 @@ export default function App() {
               create it anyway or change the details.
             </p>
           )}
+
+          <p className="stage-help">{STAGE_HELP[stage] ?? ''}</p>
 
           <h3>Contact</h3>
           {agent.workflow && Object.keys(agent.workflow.fields).length > 0 ? (

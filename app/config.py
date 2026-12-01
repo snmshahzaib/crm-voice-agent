@@ -36,8 +36,14 @@ class Settings(BaseSettings):
         "nvidia/nemotron-3.5-super-vl:free,"
         "nvidia/nemotron-3-ultra-550b-a55b:free,"
         "recursive/flint-v1.0:free,"
-        "liquid/lfm-3-1.7b:free"
+        "liquid/lfm-3-1.7b:free,"
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
     )
+    # Deliberately NOT on the allowlist: openrouter/auto, auto-code, auto-beta,
+    # pareto-code, openrouter/free and typesafe/jev-router. They advertise
+    # zero prompt cost and tool support, and they are ROUTERS -- they pick a
+    # model for you, and that model can be a paid one. "Free models only"
+    # cannot be satisfied by something whose job is to choose on your behalf.
 
     # ---- The CRM ---------------------------------------------------------
     crm_base_url: str = "https://demo.us.espocrm.com"

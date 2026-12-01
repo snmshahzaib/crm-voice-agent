@@ -454,3 +454,68 @@ code {
   font-family: var(--mono);
   font-size: 0.92em;
 }
+
+/* ---- first-run guidance -------------------------------------------- */
+/* A reviewer arrives knowing nothing and should not have to read a README
+   to use this. Three numbered things to say, in the order they would say
+   them, with the exact words. */
+
+.onboarding {
+  padding: 4px 2px 8px;
+}
+.onboarding .lede {
+  margin: 0 0 14px;
+  color: var(--text);
+  font-size: 14px;
+}
+.onboarding ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.onboarding li {
+  display: grid;
+  grid-template-columns: 22px 1fr;
+  gap: 10px;
+  align-items: start;
+}
+.onboarding .num {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: rgb(68 147 248 / 0.16);
+  border: 1px solid rgb(68 147 248 / 0.4);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+}
+.onboarding li div {
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+}
+.onboarding li strong {
+  color: var(--text);
+}
+.onboarding li em {
+  color: var(--accent);
+  font-style: normal;
+}
+.onboarding .note {
+  color: var(--faint);
+  font-size: 12px;
+}
+.onboarding > .note {
+  margin: 14px 0 0;
+  display: block;
+}
+
+.stage-help {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
