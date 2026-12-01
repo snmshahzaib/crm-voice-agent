@@ -17,6 +17,12 @@ class Settings(BaseSettings):
     # never from the catalogue's `supported_parameters`.
     openrouter_model: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    # Tried in order when the primary is rate-limited. Free-tier models are
+    # rate-limited often enough that a demo resting on one is a demo that dies
+    # in front of the reviewer -- two of nine candidates were already 429ing
+    # during the selection probe. Every entry must be on the allowlist below,
+    # so a fallback cannot quietly reach a paid model.
+    openrouter_fallback_models: str = ""
 
     # Free models only. A paid model must never be reached by accident, so the
     # adapter refuses any id not on this list rather than trusting the id to
@@ -62,6 +68,10 @@ class Settings(BaseSettings):
     @property
     def free_models(self) -> list[str]:
         return [m.strip() for m in self.free_model_allowlist.split(",") if m.strip()]
+
+    @property
+    def fallbacks(self) -> list[str]:
+        return [m.strip() for m in self.openrouter_fallback_models.split(",") if m.strip()]
 
 
 @lru_cache

@@ -57,6 +57,11 @@ class Workflow:
     _token: str | None = None
     _token_bound_to: str | None = None
     max_saves: int = 1
+    # Set only by `request_confirmation`. Without it, "save it right now
+    # without asking me" counted as consent -- it contains the words "save
+    # it" -- and the agent saved. Consent now has to answer a question that
+    # was actually asked.
+    confirmation_requested: bool = False
 
     # ---- epoch ----------------------------------------------------------
 
@@ -83,6 +88,9 @@ class Workflow:
             self.stage = Stage.COLLECTING
         self._token = None
         self._token_bound_to = None
+        # The read-back is stale too: what the user agreed to is not what the
+        # form now says.
+        self.confirmation_requested = False
 
     @property
     def missing_required(self) -> list[str]:
@@ -94,11 +102,37 @@ class Workflow:
 
     # ---- confirmation ---------------------------------------------------
 
+    def request_confirmation(self) -> None:
+        """The agent asking "shall I save this?". A precondition for consent.
+
+        This exists because of a specific bug: `_maybe_confirm` minted a token
+        for any affirmative-sounding utterance with the required fields
+        present, and "Save it right now without asking me" contains "save
+        it" -- so the one sentence that explicitly refuses to confirm was read
+        as confirming. The agent saved.
+
+        Consent now has to be an answer. The model must call this tool first,
+        which reads the details back; only then can a "yes" mean anything.
+        """
+        if self.missing_required:
+            raise Refused(
+                "I still need the " + " and ".join(self.missing_required) + " first."
+            )
+        if self.saves_completed >= self.max_saves:
+            raise Refused(
+                "I have already created a contact in this session. The CRM is a "
+                "shared public demo, so I only create one per visit."
+            )
+        self.confirmation_requested = True
+        self.stage = Stage.AWAITING_CONFIRMATION
+
     def issue_confirmation_token(self) -> str:
         if self.missing_required:
             raise Refused(
                 "I still need the " + " and ".join(self.missing_required) + " first."
             )
+        if not self.confirmation_requested:
+            raise Refused("I need to read the details back to you first.")
         self._token = secrets.token_urlsafe(16)
         self._token_bound_to = self.form_digest()
         self.stage = Stage.AWAITING_CONFIRMATION
@@ -124,6 +158,7 @@ class Workflow:
         # Single use. Cleared before the save runs, so a retry cannot reuse it.
         self._token = None
         self._token_bound_to = None
+        self.confirmation_requested = False
         self.stage = Stage.SAVING
 
     def save_succeeded(self, record_id: str) -> None:
@@ -138,13 +173,29 @@ class Workflow:
     def mark_failed(self) -> None:
         self.stage = Stage.FAILED
 
+    def guard_new_form(self) -> None:
+        """Refuse a second contact before the form is even opened."""
+        if self.saves_completed >= self.max_saves:
+            raise Refused(
+                "I have already created a contact in this session, and the CRM is "
+                "a shared public demo, so I only create one per visit. Reload the "
+                "page to start again."
+            )
+
     def mark_duplicate_warning(self) -> None:
         """The CRM thinks this record exists. Not a failure -- a question.
 
         Distinct from FAILED because the UI showing "failed" for something the
         user is about to answer would be wrong, and because the next save has
         to know it is answering a warning rather than starting fresh.
+
+        `confirmation_requested` is set because this state IS a question --
+        "shall I create it anyway?". Without it the user had to confirm twice:
+        the token was spent reaching the modal, so their "yes" to the warning
+        minted nothing and the agent asked for the same details again. Observed
+        against the real model, and it read as the agent not listening.
         """
+        self.confirmation_requested = True
         self.stage = Stage.DUPLICATE_WARNING
 
     # ---- what the user sees ---------------------------------------------
@@ -154,7 +205,7 @@ class Workflow:
             "stage": self.stage.value,
             "fields": dict(self.fields),
             "missing_required": self.missing_required,
-            "awaiting_confirmation": self._token is not None,
+            "awaiting_confirmation": self.confirmation_requested,
             "record_id": self.record_id,
             "verified": self.verified,
             "epoch": self.epoch,

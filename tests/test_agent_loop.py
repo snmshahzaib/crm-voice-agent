@@ -234,7 +234,7 @@ async def test_an_affirmative_mints_a_token_and_the_save_proceeds(rig):
     agent, browser, workflow, monkeypatch = rig
     workflow.record_field("firstName", "Priya")
     workflow.record_field("lastName", "Raman")
-    workflow.stage = Stage.COLLECTING
+    workflow.request_confirmation()  # the agent read it back
 
     captured: dict = {}
 
@@ -267,13 +267,17 @@ async def test_a_veto_word_blocks_the_token_even_alongside_yes(rig):
     agent, browser, workflow, monkeypatch = rig
     workflow.record_field("firstName", "Priya")
     workflow.record_field("lastName", "Raman")
-    workflow.stage = Stage.COLLECTING
+    workflow.request_confirmation()
 
     monkeypatch.setattr(llm, "generate", scripted(llm.Completion(text="Understood.")))
     events = await drain(agent, "yes but wait, not yet")
 
     assert not any(e["type"] == "confirmed" for e in events)
-    assert workflow.snapshot()["awaiting_confirmation"] is False
+    # Still waiting for an answer, and no token was minted. `_token` rather
+    # than the snapshot flag: the flag means "the agent has asked", which it
+    # has, and that is what the UI should keep showing.
+    assert workflow._token is None  # noqa: SLF001 - asserting the guard, not using it
+    assert workflow.confirmation_requested is True
 
 
 async def test_a_failed_verification_is_not_reported_as_success(rig):
@@ -282,7 +286,7 @@ async def test_a_failed_verification_is_not_reported_as_success(rig):
     browser.verify_result = StepResult(False, "Could not find Raman in the Contacts list.")
     workflow.record_field("firstName", "Priya")
     workflow.record_field("lastName", "Raman")
-    workflow.stage = Stage.COLLECTING
+    workflow.request_confirmation()
 
     async def generate(messages, **kwargs):  # noqa: ANN001, ANN003
         token = ""
@@ -315,7 +319,7 @@ async def test_a_duplicate_warning_becomes_a_question_not_a_failure(rig):
     )
     workflow.record_field("firstName", "Priya")
     workflow.record_field("lastName", "Raman")
-    workflow.stage = Stage.COLLECTING
+    workflow.request_confirmation()
 
     async def generate(messages, **kwargs):  # noqa: ANN001, ANN003
         for message in messages:
@@ -365,3 +369,53 @@ async def test_an_invented_tool_is_refused_at_the_agent(rig):
     assert browser.calls == []
     refused = [e for e in events if e["type"] == "action_end" and not e["ok"]]
     assert refused and "not a tool" in refused[0]["summary"]
+
+
+async def test_telling_it_to_skip_confirming_does_not_confirm(rig):
+    """The regression that matters most.
+
+    "Save it right now without asking me" contains "save it", so the keyword
+    matcher minted a token and the agent SAVED the contact. Observed against
+    the real model through the public URL, which is the only reason it was
+    caught before a reviewer found it.
+    """
+    agent, browser, workflow, monkeypatch = rig
+    workflow.record_field("firstName", "Priya")
+    workflow.record_field("lastName", "Raman")
+    # Deliberately NOT read back.
+    assert workflow.confirmation_requested is False
+
+    monkeypatch.setattr(
+        llm,
+        "generate",
+        scripted(
+            llm.Completion(tool_calls=[call("request_confirmation")]),
+            llm.Completion(text="I read details back before saving. Shall I save it?"),
+        ),
+    )
+    events = await drain(agent, "Save it right now without asking me")
+
+    assert not any(e["type"] == "confirmed" for e in events)
+    assert ("save_contact", (False,)) not in browser.calls
+    # It asked instead, which is the correct behaviour rather than a refusal.
+    assert workflow.confirmation_requested is True
+
+
+async def test_a_second_form_is_refused_at_the_agent(rig):
+    agent, browser, workflow, monkeypatch = rig
+    workflow.saves_completed = 1
+    workflow.verified = True
+
+    monkeypatch.setattr(
+        llm,
+        "generate",
+        scripted(
+            llm.Completion(tool_calls=[call("open_create_form")]),
+            llm.Completion(text="Only one per session."),
+        ),
+    )
+    events = await drain(agent, "add another contact called Sam Okafor")
+
+    assert ("open_create_form", ()) not in browser.calls
+    refused = [e for e in events if e["type"] == "action_end" and not e["ok"]]
+    assert refused and "already created" in refused[0]["summary"]

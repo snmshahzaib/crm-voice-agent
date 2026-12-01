@@ -32,6 +32,10 @@ class LlmUnavailable(Exception):
     """No key, a refused model, or the provider failed. Reported, never faked."""
 
 
+class RateLimited(LlmUnavailable):
+    """This model is throttled. A different free model may still answer."""
+
+
 @dataclass
 class ToolCall:
     name: str
@@ -45,6 +49,7 @@ class Completion:
     text: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     model: str = ""
+    fell_back_from: str | None = None
 
 
 class RateLimiter:
@@ -128,7 +133,7 @@ async def generate(
                 f"{chosen} asked for payment. Refusing: this demo uses free models only."
             )
         if response.status_code == 429:
-            raise LlmUnavailable("The free model is rate-limited right now. Try again in a moment.")
+            raise RateLimited(f"{chosen} is rate-limited right now.")
         if response.status_code >= 400:
             raise LlmUnavailable(f"The model provider returned {response.status_code}.")
         body = response.json()
@@ -149,14 +154,42 @@ async def generate(
             calls.append(ToolCall(name=name, arguments=args))
         return Completion(text=(message.get("content") or "").strip(), tool_calls=calls, model=chosen)
 
-    task = asyncio.create_task(call())
-    if cancel is None:
-        return await task
+    async def attempt() -> Completion:
+        task = asyncio.create_task(call())
+        if cancel is None:
+            return await task
+        cancel_task = asyncio.create_task(cancel.wait())
+        done, _ = await asyncio.wait({task, cancel_task}, return_when=asyncio.FIRST_COMPLETED)
+        cancel_task.cancel()
+        if task in done:
+            return task.result()
+        task.cancel()
+        raise asyncio.CancelledError("interrupted by the user")
 
-    cancel_task = asyncio.create_task(cancel.wait())
-    done, _ = await asyncio.wait({task, cancel_task}, return_when=asyncio.FIRST_COMPLETED)
-    cancel_task.cancel()
-    if task in done:
-        return task.result()
-    task.cancel()
-    raise asyncio.CancelledError("interrupted by the user")
+    try:
+        return await attempt()
+    except RateLimited as exc:
+        # A throttled primary is the single likeliest way this demo dies in
+        # front of a reviewer: two of the nine candidates were already 429ing
+        # during model selection. Each fallback was validated by the same
+        # probe, and each is on the free allowlist -- `selected_model` style
+        # checking is applied here too, so a fallback cannot reach a paid model.
+        if model is not None:
+            raise  # an explicit model was asked for; do not substitute it
+        throttled = chosen
+        for spare in cfg.fallbacks:
+            if spare == throttled or spare not in cfg.free_models:
+                continue
+            log.warning("%s rate-limited; falling back to %s", throttled, spare)
+            chosen = spare
+            payload["model"] = spare
+            try:
+                completion = await attempt()
+                completion.fell_back_from = throttled
+                return completion
+            except RateLimited:
+                continue
+        raise LlmUnavailable(
+            "Every free model I am allowed to use is rate-limited right now. "
+            "Give it a moment and try again."
+        ) from exc

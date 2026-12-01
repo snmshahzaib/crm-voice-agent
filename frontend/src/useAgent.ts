@@ -225,8 +225,18 @@ export function useAgent() {
         case 'turn_end':
           setBusy(false);
           break;
+        case 'model_fallback':
+          setModel(message.to);
+          push('system', `${message.from} was rate-limited — switched to ${message.to}.`);
+          break;
         case 'error':
           push('system', message.text);
+          // A throttled free model is the likeliest thing a reviewer will hit,
+          // and burying it in the transcript makes the agent look broken
+          // rather than rate-limited.
+          if (/rate-limit|allowance|quota/i.test(message.text ?? '')) {
+            setNotice(message.text);
+          }
           setBusy(false);
           break;
         case 'expired':

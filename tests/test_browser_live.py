@@ -169,3 +169,34 @@ async def test_a_duplicate_is_reported_as_a_question_not_a_failure(crm: CrmBrows
 
     # And it can be backed out of without creating anything.
     assert (await crm.cancel_form()).ok
+
+
+async def test_verification_works_from_the_saved_record_view(crm: CrmBrowser):
+    """The navigation trap that made a real save unverifiable.
+
+    After a save the URL is `#Contact/view/<id>`. `goto` to `#Contact` from
+    there is a same-document hash change, and EspoCRM's router does not always
+    re-render on it, so the list never appeared and verification timed out
+    twice at 30 s. The save HAD worked and the agent correctly refused to say
+    so -- honest, and a 63-second turn.
+
+    This starts from exactly that URL and asserts the list opens anyway.
+    """
+    import time as _time
+
+    assert (await crm.login()).ok
+    assert (await crm.navigate_to_contacts()).ok
+    assert (await crm.open_create_form()).ok
+
+    stamp = _time.strftime("%H%M%S")
+    surname = f"Navtrap{stamp}"
+    assert (await crm.set_field("firstName", "Rowan")).ok
+    assert (await crm.set_field("lastName", surname)).ok
+    assert (await crm.set_field("emailAddress", f"rowan.{stamp}@example.invalid")).ok
+
+    saved = await crm.save_contact()
+    assert saved.ok, saved.summary
+    assert "/view/" in await crm.current_url(), "not on the detail view, so the trap is untested"
+
+    verified = await crm.verify_contact_saved(surname, saved.data["record_id"])
+    assert verified.ok, verified.summary

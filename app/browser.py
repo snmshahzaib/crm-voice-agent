@@ -212,12 +212,9 @@ class CrmBrowser:
             result = await self.login()
             if not result.ok:
                 return result
-        try:
-            await page.click("a[href='#Contact']")
-            await page.wait_for_selector("input.text-filter", timeout=settings().step_timeout_ms)
+        if await self._open_contacts_list():
             return StepResult(True, "Opened the Contacts list.", {"url": page.url})
-        except PlaywrightTimeout:
-            return StepResult(False, "The Contacts list did not load in time.")
+        return StepResult(False, "The Contacts list did not load in time.")
 
     async def open_create_form(self) -> StepResult:
         """Open the blank create form, with the fallback Phase 0 showed is needed."""
@@ -394,8 +391,12 @@ class CrmBrowser:
         page = self._require_page()
         cfg = settings()
         try:
-            await page.goto(f"{cfg.crm_base_url}/?l=en_US#Contact", wait_until="domcontentloaded")
-            await page.wait_for_selector("input.text-filter", timeout=cfg.step_timeout_ms)
+            if not await self._open_contacts_list():
+                return StepResult(
+                    False,
+                    "The Contacts list did not load, so I could not verify. The save "
+                    "may have worked -- I am not going to claim it did.",
+                )
             await page.fill("input.text-filter", last_name)
             await page.press("input.text-filter", "Enter")
             # Poll for the row rather than sleeping on a guess.
@@ -422,6 +423,41 @@ class CrmBrowser:
             )
         except PlaywrightTimeout:
             return StepResult(False, "The Contacts list did not load, so I could not verify.")
+
+    async def _open_contacts_list(self) -> bool:
+        """Get to the Contacts list, whichever way works.
+
+        Clicking the nav link FIRST, because `goto` to `.../#Contact` from
+        `.../#Contact/view/<id>` is a same-document hash change and EspoCRM's
+        router does not always re-render on it -- so `input.text-filter` never
+        appeared and verification timed out twice at 30 s each. The save had
+        worked; the agent correctly refused to say so, which is the honest
+        behaviour and also a 63-second turn.
+        
+        Phase 0 found the same trap on `#Contact/create`. A full reload is the
+        fallback, because that genuinely re-routes.
+        """
+        page = self._require_page()
+        cfg = settings()
+        for attempt in (1, 2, 3):
+            try:
+                if attempt == 1 and await page.locator("a[href='#Contact']").count():
+                    await page.click("a[href='#Contact']", timeout=8_000)
+                elif attempt == 2:
+                    await page.goto(
+                        f"{cfg.crm_base_url}/?l=en_US#Contact", wait_until="domcontentloaded"
+                    )
+                else:
+                    await page.reload(wait_until="networkidle")
+                # Short: a fallback that costs 30 s is a fallback nobody waits
+                # for, and this runs while someone is listening.
+                await page.wait_for_selector("input.text-filter", timeout=10_000)
+                return True
+            except PlaywrightTimeout:
+                log.info(
+                    "session=%s contacts list attempt %s timed out", self.session_id, attempt
+                )
+        return False
 
     async def cancel_form(self) -> StepResult:
         page = self._require_page()

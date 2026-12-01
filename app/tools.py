@@ -1,6 +1,6 @@
 """The agent's entire vocabulary for touching a browser.
 
-Seven tools. No `click(selector)`, no `evaluate(js)`, no `goto(url)`. That is
+Eight tools. No `click(selector)`, no `evaluate(js)`, no `goto(url)`. That is
 the central security decision of this project: page content is untrusted, and a
 tool vocabulary the model can aim anywhere turns a CRM record's description
 field into a way to drive the browser. Every argument is validated here before
@@ -107,6 +107,12 @@ TOOLS: dict[str, tuple[type[BaseModel], str]] = {
     "read_form": (
         NoArgs,
         "Read back the current values of the open form, to check what is filled in.",
+    ),
+    "request_confirmation": (
+        NoArgs,
+        "Read the collected details back to the user and ask them to confirm. "
+        "You MUST call this before save_contact, and you only receive a "
+        "confirmation_token after the user then agrees.",
     ),
     "save_contact": (
         SaveContact,
