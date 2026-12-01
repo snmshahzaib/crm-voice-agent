@@ -1,16 +1,32 @@
-"""OpenRouter adapter. Free models only, and that is enforced rather than hoped.
+"""The model adapter. Free tiers only, across up to three providers.
 
-Two decisions worth stating:
+## Why three
 
-**It refuses any model not on the allowlist.** Not "warns" — refuses. An id
-ending in `:free` is a naming convention, not a guarantee, and the failure mode
-of guessing wrong is a charge on someone's account. The allowlist lives in
-`config.py` and `phase0/probe_models.py` is what earns a place on it.
+OpenRouter's free tier is **50 requests a day** without purchased credits.
+Selecting a model cost 9 of those and four scenario runs spent the rest, which
+left the demo unable to think until 00:00 UTC. For a link a recruiter opens at
+an unknown hour, that is the whole problem.
 
-**Requests are cancellable.** `generate` takes an `asyncio.Event`; when the
-user interrupts, the HTTP request is abandoned rather than left to complete and
-deliver a tool call for a turn that no longer exists. The epoch guard in
-`workflow.py` is the second line of defence for the same problem.
+| Provider | Free limits | Card needed |
+|---|---|---|
+| **Groq** | 30/min, **14,400/day** (small models) | no |
+| Gemini | 10/min, 250/day | no |
+| OpenRouter | 20/min, **50/day** | no |
+
+All three speak the OpenAI chat-completions shape, so this file reaches them
+with a base URL and a key rather than three SDKs.
+
+## Two rules that are enforced, not hoped
+
+**Free models only.** Every provider has an allowlist and a model outside it is
+refused, not warned about. A `402` is reported rather than paid.
+
+**No fallback is selected without being validated.** A provider enters the
+chain only when its `*_MODEL` is set, and that is set by
+`phase0/probe_models.py` after watching the model emit a well-formed tool call
+against this project's real schema. An unvalidated provider is skipped, because
+a model that advertises tool support and returns prose is worse than no model:
+it fails silently, mid-demo.
 """
 
 from __future__ import annotations
@@ -49,6 +65,7 @@ class Completion:
     text: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     model: str = ""
+    provider: str = ""
     fell_back_from: str | None = None
 
 
@@ -76,19 +93,25 @@ class RateLimiter:
 limiter = RateLimiter()
 
 
+# ---------------------------------------------------------------------------
+# The free-tier quota, for the one provider that reports it
+# ---------------------------------------------------------------------------
+
 _quota_cache: tuple[float, dict] | None = None
 
 
 async def free_tier_quota() -> dict:
     """What is left of OpenRouter's free-model daily allowance.
 
-    Worth surfacing rather than discovering: the free tier is **50 requests a
-    day** for an account that has purchased no credits, resetting at 00:00 UTC,
-    and a demo that has run out looks broken rather than throttled. This is how
-    the page can say which it is.
+    Worth surfacing rather than discovering: 50 requests a day for an account
+    that has purchased no credits, resetting at 00:00 UTC, and a demo that has
+    run out looks broken rather than throttled.
 
-    `GET /key` is metadata and does not spend the model allowance. Cached for a
-    minute anyway, because it is called on every health check.
+    `GET /key` is metadata and does not spend the allowance. Cached for a
+    minute anyway, because the health check calls it.
+
+    Groq and Gemini expose no equivalent endpoint, so when the chain is led by
+    one of them this figure is informational rather than the binding limit.
     """
     global _quota_cache
     cfg = settings()
@@ -107,6 +130,7 @@ async def free_tier_quota() -> dict:
         free = data.get("free_model_daily_requests") or {}
         quota = {
             "configured": True,
+            "provider": "openrouter",
             "free_tier": bool(data.get("is_free_tier")),
             "used": free.get("used"),
             "limit": free.get("limit"),
@@ -121,20 +145,99 @@ async def free_tier_quota() -> dict:
     return quota
 
 
-def selected_model() -> str:
+# ---------------------------------------------------------------------------
+# One request to one provider
+# ---------------------------------------------------------------------------
+
+
+def _check_allowed(name: str, model: str, allowlist: list[str]) -> None:
+    if model not in allowlist:
+        raise LlmUnavailable(
+            f"{model!r} is not on {name}'s free-model allowlist, so I will not call it."
+        )
+
+
+async def _call(
+    provider: str,
+    model: str,
+    messages: list[dict],
+    tools: list[dict] | None,
+    timeout: float,
+) -> Completion:
     cfg = settings()
-    chosen = cfg.openrouter_model.strip()
-    if not chosen:
-        raise LlmUnavailable(
-            "No model is configured. Run phase0/probe_models.py to pick one that "
-            "actually returns tool calls, then set OPENROUTER_MODEL."
+    spec = cfg.provider(provider)
+    payload: dict = {"model": model, "messages": messages, "temperature": 0.2}
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
+
+    headers = {
+        "Authorization": f"Bearer {spec['key']}",
+        "Content-Type": "application/json",
+    }
+    if provider == "openrouter":
+        # OpenRouter asks for these, and they make the free-tier attribution
+        # correct.
+        headers["HTTP-Referer"] = "https://github.com/snmshahzaib/crm-voice-agent"
+        headers["X-Title"] = "CRM Voice Agent"
+
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        response = await client.post(
+            f"{spec['base_url']}/chat/completions", headers=headers, json=payload
         )
-    if chosen not in cfg.free_models:
+
+    if response.status_code == 402:
         raise LlmUnavailable(
-            f"{chosen!r} is not on the free-model allowlist, so I will not call it. "
-            "Add it to FREE_MODEL_ALLOWLIST only if you have confirmed it is free."
+            f"{provider}/{model} asked for payment. Refusing: this demo uses free tiers only."
         )
-    return chosen
+    if response.status_code == 429:
+        raise RateLimited(f"{provider}/{model} is rate-limited right now.")
+    if response.status_code >= 400:
+        raise LlmUnavailable(
+            f"{provider} returned {response.status_code} for {model}: "
+            f"{response.text[:160]}"
+        )
+
+    body = response.json()
+    choice = (body.get("choices") or [{}])[0]
+    message = choice.get("message") or {}
+    calls: list[ToolCall] = []
+    for raw in message.get("tool_calls") or []:
+        fn = raw.get("function") or {}
+        args_text = fn.get("arguments") or "{}"
+        try:
+            args = json.loads(args_text) if isinstance(args_text, str) else dict(args_text)
+        except json.JSONDecodeError:
+            # A malformed argument blob is a model failure, not a reason to
+            # guess at what it meant.
+            log.warning("%s/%s returned unparseable arguments: %r", provider, model, args_text[:200])
+            continue
+        calls.append(ToolCall(name=fn.get("name") or "", arguments=args))
+    return Completion(
+        text=(message.get("content") or "").strip(),
+        tool_calls=calls,
+        model=model,
+        provider=provider,
+    )
+
+
+# ---------------------------------------------------------------------------
+# The chain
+# ---------------------------------------------------------------------------
+
+
+def _attempt_order() -> list[tuple[str, str]]:
+    """(provider, model) pairs to try, in order. Validated entries only."""
+    cfg = settings()
+    out: list[tuple[str, str]] = []
+    for name in cfg.providers:
+        spec = cfg.provider(name)
+        _check_allowed(name, spec["model"], spec["allowlist"])
+        out.append((name, spec["model"]))
+        for spare in spec.get("fallbacks") or []:
+            if spare in spec["allowlist"] and spare != spec["model"]:
+                out.append((name, spare))
+    return out
 
 
 async def generate(
@@ -145,62 +248,30 @@ async def generate(
     cancel: asyncio.Event | None = None,
     timeout: float = 45.0,
     model: str | None = None,
+    provider: str | None = None,
 ) -> Completion:
+    """Ask the first provider that will answer.
+
+    `model`/`provider` pin a single target and disable the chain — that is for
+    `probe_models.py`, which is testing one specific model and must not have a
+    fallback quietly answer on its behalf.
+    """
     cfg = settings()
-    if not cfg.openrouter_api_key:
-        raise LlmUnavailable(
-            "OPENROUTER_API_KEY is not set, so I cannot think. Add a free key to .env."
-        )
-    chosen = model or selected_model()
     limiter.check(session_used)
 
-    payload: dict = {"model": chosen, "messages": messages, "temperature": 0.2}
-    if tools:
-        payload["tools"] = tools
-        payload["tool_choice"] = "auto"
+    if model is not None:
+        chain = [(provider or cfg.providers[0] if cfg.providers else "openrouter", model)]
+    else:
+        chain = _attempt_order()
 
-    async def call() -> Completion:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.post(
-                f"{cfg.openrouter_base_url}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {cfg.openrouter_api_key}",
-                    "Content-Type": "application/json",
-                    # OpenRouter asks for these; they also make the free-tier
-                    # attribution correct.
-                    "HTTP-Referer": "https://github.com/snmshahzaib/crm-voice-agent",
-                    "X-Title": "CRM Voice Agent",
-                },
-                json=payload,
-            )
-        if response.status_code == 402:
-            raise LlmUnavailable(
-                f"{chosen} asked for payment. Refusing: this demo uses free models only."
-            )
-        if response.status_code == 429:
-            raise RateLimited(f"{chosen} is rate-limited right now.")
-        if response.status_code >= 400:
-            raise LlmUnavailable(f"The model provider returned {response.status_code}.")
-        body = response.json()
-        choice = (body.get("choices") or [{}])[0]
-        message = choice.get("message") or {}
-        calls: list[ToolCall] = []
-        for raw in message.get("tool_calls") or []:
-            fn = raw.get("function") or {}
-            name = fn.get("name") or ""
-            args_text = fn.get("arguments") or "{}"
-            try:
-                args = json.loads(args_text) if isinstance(args_text, str) else dict(args_text)
-            except json.JSONDecodeError:
-                # A malformed argument blob is a model failure, not a reason to
-                # guess at what it meant.
-                log.warning("model %s returned unparseable arguments: %r", chosen, args_text[:200])
-                continue
-            calls.append(ToolCall(name=name, arguments=args))
-        return Completion(text=(message.get("content") or "").strip(), tool_calls=calls, model=chosen)
+    if not chain:
+        raise LlmUnavailable(
+            "No model provider is configured. Set a key and run "
+            "phase0/probe_models.py to pick a model that actually returns tool calls."
+        )
 
-    async def attempt() -> Completion:
-        task = asyncio.create_task(call())
+    async def attempt(name: str, chosen: str) -> Completion:
+        task = asyncio.create_task(_call(name, chosen, messages, tools, timeout))
         if cancel is None:
             return await task
         cancel_task = asyncio.create_task(cancel.wait())
@@ -211,39 +282,35 @@ async def generate(
         task.cancel()
         raise asyncio.CancelledError("interrupted by the user")
 
-    try:
-        return await attempt()
-    except RateLimited as exc:
-        # A throttled primary is the single likeliest way this demo dies in
-        # front of a reviewer: two of the nine candidates were already 429ing
-        # during model selection. Each fallback was validated by the same
-        # probe, and each is on the free allowlist -- `selected_model` style
-        # checking is applied here too, so a fallback cannot reach a paid model.
-        if model is not None:
-            raise  # an explicit model was asked for; do not substitute it
-        throttled = chosen
-        for spare in cfg.fallbacks:
-            if spare == throttled or spare not in cfg.free_models:
-                continue
-            log.warning("%s rate-limited; falling back to %s", throttled, spare)
-            chosen = spare
-            payload["model"] = spare
-            try:
-                completion = await attempt()
-                completion.fell_back_from = throttled
-                return completion
-            except RateLimited:
-                continue
-        # Say WHICH kind of limit, because "try again in a moment" is wrong
-        # advice if the daily allowance is gone until midnight UTC.
-        quota = await free_tier_quota()
-        if quota.get("remaining") == 0:
-            raise LlmUnavailable(
-                f"The free-model allowance for today is used up "
-                f"({quota.get('used')} of {quota.get('limit')} requests). It resets at "
-                "00:00 UTC. The CRM browser is still live."
-            ) from exc
+    first = chain[0]
+    last_error: Exception | None = None
+    for index, (name, chosen) in enumerate(chain):
+        try:
+            completion = await attempt(name, chosen)
+            if index > 0:
+                completion.fell_back_from = f"{first[0]}/{first[1]}"
+            return completion
+        except RateLimited as exc:
+            last_error = exc
+            log.warning("%s/%s rate-limited; %s", name, chosen, "trying the next" if index + 1 < len(chain) else "nothing left")
+            continue
+        except LlmUnavailable as exc:
+            # A refused or broken provider should not stop a working one from
+            # being tried, but it is worth distinguishing in the log.
+            last_error = exc
+            log.warning("%s/%s unavailable: %s", name, chosen, exc)
+            continue
+
+    # Say WHICH kind of limit, because "try again in a moment" is wrong advice
+    # if a daily allowance is gone until midnight.
+    quota = await free_tier_quota()
+    if quota.get("remaining") == 0 and len(cfg.providers) == 1 and cfg.providers[0] == "openrouter":
         raise LlmUnavailable(
-            "Every free model I am allowed to use is rate-limited right now. "
-            "Give it a moment and try again."
-        ) from exc
+            f"The free-model allowance for today is used up "
+            f"({quota.get('used')} of {quota.get('limit')} requests). It resets at "
+            "00:00 UTC. The CRM browser is still live."
+        ) from last_error
+    raise LlmUnavailable(
+        "Every free model I am allowed to use is unavailable right now. "
+        "Give it a moment and try again."
+    ) from last_error

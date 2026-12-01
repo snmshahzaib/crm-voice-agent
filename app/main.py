@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
+import time
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -52,30 +54,52 @@ async def _shutdown() -> None:
 @app.get("/healthz")
 async def healthz() -> JSONResponse:
     cfg = settings()
-    model_ready = bool(cfg.openrouter_api_key and cfg.openrouter_model)
+    # Ready when ANY provider is configured with a validated model.
+    model_ready = bool(cfg.providers)
     return JSONResponse(
         {
             "ok": True,
+            "providers": cfg.providers,
             "quota": await llm.free_tier_quota(),
             "sessions_active": manager.count(),
             "sessions_max": cfg.max_sessions,
             # Stated plainly so a reviewer opening the page knows whether the
             # agent can think, rather than finding out when it cannot.
             "model_configured": model_ready,
-            "model": cfg.openrouter_model or None,
+            "model": cfg.provider(cfg.providers[0])["model"] if cfg.providers else None,
             "crm": cfg.crm_base_url,
         }
     )
 
 
 async def _stream_frames(ws: WebSocket, session: Session) -> None:
-    """Push JPEG frames while the socket is open."""
+    """Push JPEG frames while the socket is open, skipping unchanged ones.
+
+    Measured before this existed: 53 kB a frame at 2.12 fps is 110 kB/s, so a
+    fifteen-minute session shipped ~97 MB. That is most of Cloud Run's free
+    monthly egress for ten visitors, and my first cost estimate was five times
+    too low because I had measured the near-empty login page.
+
+    The CRM is static between actions -- nothing moves while the agent is
+    thinking -- so most of those frames were identical. A digest comparison
+    drops them. A keepalive still goes out every few seconds so a client that
+    reconnects is not left looking at nothing.
+    """
     interval = settings().frame_interval_ms / 1000
+    last_digest = ""
+    last_sent = 0.0
     while True:
         await asyncio.sleep(interval)
         frame = await session.browser.screenshot()
-        if frame:
-            await ws.send_bytes(frame)
+        if not frame:
+            continue
+        digest = hashlib.blake2b(frame, digest_size=8).hexdigest()
+        stale = time.monotonic() - last_sent > 3.0
+        if digest == last_digest and not stale:
+            continue
+        last_digest = digest
+        last_sent = time.monotonic()
+        await ws.send_bytes(frame)
 
 
 @app.websocket("/ws")
@@ -96,14 +120,17 @@ async def ws_endpoint(ws: WebSocket) -> None:
         return
 
     cfg = settings()
+    model_ready = bool(cfg.providers)
     await ws.send_text(
         json.dumps(
             {
                 "type": "ready",
                 "session_id": session.id,
                 "seconds_left": session.seconds_left,
-                "model_configured": bool(cfg.openrouter_api_key and cfg.openrouter_model),
-                "model": cfg.openrouter_model or None,
+                "model_configured": model_ready,
+                "model": cfg.provider(cfg.providers[0])["model"] if cfg.providers else None,
+                "provider": cfg.providers[0] if cfg.providers else None,
+                "providers": cfg.providers,
                 "quota": await llm.free_tier_quota(),
                 "fields": list(FIELDS),
                 "crm": cfg.crm_base_url,

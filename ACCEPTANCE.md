@@ -91,11 +91,20 @@ three-way fallback, after a failed verification cost a 63-second turn.
 
   Purchasing 10 credits raises the cap to 1,000/day. That is a paid service and
   has **not** been done.
+
+  **Groq is the fix, and it is now wired in.** Free, no credit card, 30
+  requests a minute and **14,400 a day** on the small models — 288× the
+  headroom. Its API is OpenAI-compatible so the existing adapter reaches it
+  with a base URL and a key. Gemini is third at 250/day. Both are **configured
+  but not selected**: a provider enters the chain only once
+  `phase0/probe_models.py` has watched its model emit a valid tool call, and I
+  have no keys for either. `GROQ_API_KEY` plus one probe run is all it needs.
 - **Speech recognition needs Chrome, Edge or Safari.** Firefox ships none, and
   recognition is server-side: audio leaves the browser. The text box is a full
   substitute and the UI says so.
 - **One contact per session**, by design, against a shared public demo.
-- **The live view is ~3 frames per second**, not video.
+- **The live view sends ~0.55 frames per second** once identical frames are
+  dropped, rising while the page is actually changing. Not video.
 - **The tunnel URL lives only while `run-public.sh` runs.** Cloud Run is the
   permanent option; the image already fits it and is not provisioned.
 - **Not production-hardened.** One process, no accounts, no persistence.

@@ -20,10 +20,21 @@ You watch the browser while it talks.
 ## Run it
 
 ```sh
-cp .env.example .env            # add a free OpenRouter key
+cp .env.example .env            # add GROQ_API_KEY (free, no card)
 uv run python phase0/probe_models.py        # pick a model from evidence
 docker compose up --build       # http://127.0.0.1:8080
 ```
+
+Three free providers, tried in order. **Groq first** — no credit card, 30
+requests a minute and 14,400 a day, against OpenRouter's 50 a *day*. Gemini
+third at 250/day. All three speak the OpenAI chat-completions shape, so the
+adapter reaches them with a base URL and a key rather than three SDKs.
+
+A provider enters the chain **only** once `probe_models.py` has watched its
+model emit a valid tool call. Advertised tool support is metadata: four of nine
+OpenRouter candidates returned prose instead, and one would have invented a
+surname nobody gave. An unvalidated model is worse than none — it fails
+silently, mid-demo.
 
 For a public HTTPS URL (no account, no cost):
 
@@ -220,6 +231,9 @@ free models advertise `tools`; that is metadata, and this is the evidence.
   Everything other than the agent's thinking keeps working.
 - **It writes to a shared public demo.** Synthetic data only, one contact per
   session, nothing destructive, no bulk action.
-- **The live view is ~3 frames per second**, not video.
+- **The live view sends ~0.55 frames per second** once byte-identical frames
+  are dropped, rising while the page is actually changing. Not video. That
+  de-duplication cut egress 78% — measured, after a first estimate that was
+  five times too low.
 - **Not production-hardened.** A hiring prototype: no accounts, no persistence,
   one process.

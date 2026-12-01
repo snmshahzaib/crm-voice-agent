@@ -1,9 +1,14 @@
 """Which free models ACTUALLY return a usable tool call.
 
-The catalogue's `supported_parameters` says 16 free models support `tools`.
-That is metadata. This sends each one a request it can only answer correctly by
-emitting a well-formed call against this project's real tool schema, and keeps
-the ones that do.
+Advertised tool support is metadata. This sends each candidate a request it can
+only answer correctly by emitting a well-formed call against this project's
+real tool schema, and keeps the ones that do.
+
+Covers every configured provider -- Groq, OpenRouter and Gemini -- because a
+fallback that has not been watched working is not a fallback. Pass a provider
+name to probe just one:
+
+    uv run python phase0/probe_models.py groq
 
 It checks three things a demo depends on, because a model can pass the first
 and fail the others:
@@ -48,12 +53,15 @@ PROMPT = [
 ]
 
 
-async def probe(model: str) -> dict:
+async def probe(provider: str, model: str) -> dict:
     started = time.monotonic()
-    row: dict = {"model": model}
+    row: dict = {"provider": provider, "model": model}
     try:
+        # `provider` and `model` pin the target, so the chain cannot let a
+        # different model answer on this one's behalf -- which would record a
+        # pass for a model that never ran.
         completion = await llm.generate(
-            PROMPT, tools=openai_tool_schemas(), model=model, timeout=40
+            PROMPT, tools=openai_tool_schemas(), model=model, provider=provider, timeout=40
         )
     except llm.LlmUnavailable as exc:
         row.update(usable=False, reason=str(exc)[:120])
@@ -97,36 +105,72 @@ async def probe(model: str) -> dict:
     return row
 
 
+ENV_VAR = {"groq": "GROQ_MODEL", "openrouter": "OPENROUTER_MODEL", "gemini": "GEMINI_MODEL"}
+
+
 async def main() -> int:
     cfg = settings()
-    if not cfg.openrouter_api_key:
-        print("FAILED: OPENROUTER_API_KEY is not set. Put a free key in .env.", file=sys.stderr)
+    wanted = sys.argv[1:] or [n.strip() for n in cfg.provider_order.split(",")]
+
+    plan: list[tuple[str, str]] = []
+    skipped: list[str] = []
+    for name in wanted:
+        spec = cfg.provider(name)
+        if not spec:
+            print(f"unknown provider {name!r}", file=sys.stderr)
+            return 2
+        if not spec["key"]:
+            skipped.append(name)
+            continue
+        plan.extend((name, m) for m in spec["allowlist"])
+
+    for name in skipped:
+        print(f"  skipping {name}: no API key set ({name.upper()}_API_KEY)")
+    if not plan:
+        print(
+            "\nFAILED: no provider has a key. Set at least one of GROQ_API_KEY, "
+            "OPENROUTER_API_KEY or GEMINI_API_KEY in .env.",
+            file=sys.stderr,
+        )
         return 1
 
-    candidates = cfg.free_models
-    print(f"probing {len(candidates)} free models for REAL tool calling\n")
+    print(f"\nprobing {len(plan)} free model(s) for REAL tool calling\n")
     rows = []
-    for model in candidates:
-        row = await probe(model)
+    for name, model in plan:
+        row = await probe(name, model)
         rows.append(row)
         mark = "USABLE" if row.get("usable") else "no    "
         detail = row.get("reason") or f"{row.get('seconds')}s"
-        print(f"  {mark}  {model:46} {detail}"[:160])
+        print(f"  {mark}  {name:11} {model:44} {detail}"[:170])
         if row.get("tool_calls"):
-            print(f"          {row['tool_calls']}"[:160])
+            print(f"              {row['tool_calls']}"[:170])
 
     usable = [r for r in rows if r.get("usable")]
-    usable.sort(key=lambda r: r.get("seconds", 99))
     OUT.parent.mkdir(exist_ok=True)
-    OUT.write_text(json.dumps({"probed": rows, "usable": [r["model"] for r in usable]}, indent=2))
+    OUT.write_text(
+        json.dumps(
+            {"probed": rows, "usable": [f"{r['provider']}/{r['model']}" for r in usable]}, indent=2
+        )
+    )
 
-    print(f"\n{len(usable)} of {len(candidates)} returned a valid, non-fabricating tool call.")
-    if usable:
-        print(f"\nRecommended OPENROUTER_MODEL={usable[0]['model']}  ({usable[0]['seconds']}s)")
-        print("Runners-up:", ", ".join(r["model"] for r in usable[1:4]) or "none")
-        return 0
-    print("\nNo free model passed. The agent cannot work until one does.", file=sys.stderr)
-    return 1
+    print(f"\n{len(usable)} of {len(plan)} returned a valid, non-fabricating tool call.")
+    if not usable:
+        print("\nNo free model passed. The agent cannot work until one does.", file=sys.stderr)
+        return 1
+
+    # Fastest per provider: the chain tries providers in order, so each one
+    # wants its own best model rather than a single global winner.
+    print("\nSet these in .env:")
+    for name in wanted:
+        best = sorted(
+            (r for r in usable if r["provider"] == name), key=lambda r: r.get("seconds", 99)
+        )
+        if best:
+            print(f"  {ENV_VAR[name]}={best[0]['model']}    # {best[0]['seconds']}s")
+            others = ", ".join(r["model"] for r in best[1:3])
+            if others:
+                print(f"      runners-up: {others}")
+    return 0
 
 
 if __name__ == "__main__":

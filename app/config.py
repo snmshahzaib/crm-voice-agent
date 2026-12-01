@@ -45,6 +45,44 @@ class Settings(BaseSettings):
     # model for you, and that model can be a paid one. "Free models only"
     # cannot be satisfied by something whose job is to choose on your behalf.
 
+    # ---- Groq (free, no card) -------------------------------------------
+    #
+    # Investigated because OpenRouter's free tier is 50 requests a DAY without
+    # purchased credits, and selecting a model plus four scenario runs spent
+    # it. Groq's free tier needs no card and allows 30 requests a minute with
+    # 14,400 a day on the small models -- 288x the headroom, which is the
+    # difference between a demo a recruiter can open any time and one that is
+    # out of allowance.
+    #
+    # Its API is OpenAI-compatible, so the existing adapter reaches it with
+    # nothing but a base URL and a key.
+    groq_api_key: str = ""
+    groq_model: str = ""
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    # Models that advertise tool use. NOT selected from this list -- a model
+    # only becomes usable once phase0/probe_models.py has watched it emit a
+    # valid call, exactly as with OpenRouter.
+    groq_model_allowlist: str = (
+        "llama-3.3-70b-versatile,llama-3.1-8b-instant,"
+        "openai/gpt-oss-120b,openai/gpt-oss-20b,"
+        "meta-llama/llama-4-scout-17b-16e-instruct"
+    )
+
+    # ---- Google Gemini (free, no card) ----------------------------------
+    #
+    # Third rather than second: the free tier is 250 requests a day and 10 a
+    # minute, which is far better than OpenRouter and far worse than Groq. Its
+    # OpenAI-compatibility endpoint takes the same adapter; a bare GET 404s,
+    # but POSTing to /chat/completions answers, which is what matters.
+    gemini_api_key: str = ""
+    gemini_model: str = ""
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    gemini_model_allowlist: str = "gemini-2.5-flash,gemini-2.5-flash-lite,gemini-2.0-flash"
+
+    # Tried in this order. A provider with no key, or no VALIDATED model, is
+    # skipped rather than guessed at.
+    provider_order: str = "groq,openrouter,gemini"
+
     # ---- The CRM ---------------------------------------------------------
     crm_base_url: str = "https://demo.us.espocrm.com"
 
@@ -78,6 +116,62 @@ class Settings(BaseSettings):
     @property
     def fallbacks(self) -> list[str]:
         return [m.strip() for m in self.openrouter_fallback_models.split(",") if m.strip()]
+
+    @property
+    def groq_models(self) -> list[str]:
+        return [m.strip() for m in self.groq_model_allowlist.split(",") if m.strip()]
+
+    @property
+    def gemini_models(self) -> list[str]:
+        return [m.strip() for m in self.gemini_model_allowlist.split(",") if m.strip()]
+
+    def provider(self, name: str) -> dict:
+        """One provider's settings, or an empty dict if it is not configured."""
+        table = {
+            "openrouter": {
+                "key": self.openrouter_api_key,
+                "base_url": self.openrouter_base_url,
+                "model": self.openrouter_model,
+                "allowlist": self.free_models,
+                "fallbacks": self.fallbacks,
+                # OpenRouter is the only one with a documented daily counter
+                # this app can read, so it is the only one it shows.
+                "quota_endpoint": "/key",
+            },
+            "groq": {
+                "key": self.groq_api_key,
+                "base_url": self.groq_base_url,
+                "model": self.groq_model,
+                "allowlist": self.groq_models,
+                "fallbacks": [],
+                "quota_endpoint": None,
+            },
+            "gemini": {
+                "key": self.gemini_api_key,
+                "base_url": self.gemini_base_url,
+                "model": self.gemini_model,
+                "allowlist": self.gemini_models,
+                "fallbacks": [],
+                "quota_endpoint": None,
+            },
+        }
+        return table.get(name, {})
+
+    @property
+    def providers(self) -> list[str]:
+        """Configured providers, in order, each with a validated model.
+
+        A provider with a key but no model is skipped DELIBERATELY: a model
+        reaches `*_MODEL` only after `phase0/probe_models.py` has seen it emit
+        a valid tool call. Guessing one would be selecting a fallback without
+        validating it.
+        """
+        out = []
+        for name in (n.strip() for n in self.provider_order.split(",")):
+            spec = self.provider(name)
+            if spec.get("key") and spec.get("model"):
+                out.append(name)
+        return out
 
 
 @lru_cache

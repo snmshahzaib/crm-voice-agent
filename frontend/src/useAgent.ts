@@ -82,6 +82,7 @@ export function useAgent() {
   const [speaking, setSpeaking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [model, setModel] = useState<string | null>(null);
+  const [provider, setProvider] = useState<string | null>(null);
   const [modelReady, setModelReady] = useState(true);
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
   const [quota, setQuota] = useState<{
@@ -156,6 +157,7 @@ export function useAgent() {
       switch (message.type) {
         case 'ready':
           setModel(message.model ?? null);
+          setProvider(message.provider ?? null);
           setModelReady(Boolean(message.model_configured));
           setSecondsLeft(message.seconds_left ?? null);
           setQuota(message.quota ?? null);
@@ -384,6 +386,7 @@ export function useAgent() {
     speaking,
     busy,
     model,
+    provider,
     modelReady,
     secondsLeft,
     quota,

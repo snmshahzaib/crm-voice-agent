@@ -75,7 +75,12 @@ export default function App() {
           <span className="sub">EspoCRM · real browser automation</span>
         </div>
         <div className="bar-right">
-          {agent.model && <span className="chip mono">{agent.model}</span>}
+          {agent.model && (
+            <span className="chip mono">
+              {agent.provider ? `${agent.provider} · ` : ''}
+              {agent.model}
+            </span>
+          )}
           {agent.quota?.limit != null && (
             <span
               className="chip"
