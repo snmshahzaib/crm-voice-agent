@@ -76,6 +76,15 @@ export default function App() {
         </div>
         <div className="bar-right">
           {agent.model && <span className="chip mono">{agent.model}</span>}
+          {agent.quota?.limit != null && (
+            <span
+              className="chip"
+              data-tone={agent.quota.remaining === 0 ? 'warn' : undefined}
+              title="OpenRouter free-tier model requests, resets 00:00 UTC"
+            >
+              {agent.quota.remaining ?? 0}/{agent.quota.limit} free requests
+            </span>
+          )}
           {agent.secondsLeft !== null && (
             <span className="chip">
               session {Math.floor(agent.secondsLeft / 60)}:

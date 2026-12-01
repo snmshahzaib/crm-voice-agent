@@ -76,6 +76,51 @@ class RateLimiter:
 limiter = RateLimiter()
 
 
+_quota_cache: tuple[float, dict] | None = None
+
+
+async def free_tier_quota() -> dict:
+    """What is left of OpenRouter's free-model daily allowance.
+
+    Worth surfacing rather than discovering: the free tier is **50 requests a
+    day** for an account that has purchased no credits, resetting at 00:00 UTC,
+    and a demo that has run out looks broken rather than throttled. This is how
+    the page can say which it is.
+
+    `GET /key` is metadata and does not spend the model allowance. Cached for a
+    minute anyway, because it is called on every health check.
+    """
+    global _quota_cache
+    cfg = settings()
+    if not cfg.openrouter_api_key:
+        return {"configured": False}
+    now = time.monotonic()
+    if _quota_cache is not None and now - _quota_cache[0] < 60:
+        return _quota_cache[1]
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.get(
+                f"{cfg.openrouter_base_url}/key",
+                headers={"Authorization": f"Bearer {cfg.openrouter_api_key}"},
+            )
+        data = (response.json() or {}).get("data") or {}
+        free = data.get("free_model_daily_requests") or {}
+        quota = {
+            "configured": True,
+            "free_tier": bool(data.get("is_free_tier")),
+            "used": free.get("used"),
+            "limit": free.get("limit"),
+            "remaining": free.get("remaining"),
+            # Spend, so "no paid services" is observable rather than asserted.
+            "spend_usd": data.get("usage"),
+        }
+    except Exception as exc:  # noqa: BLE001 - never fail a health check on this
+        log.warning("could not read the key quota: %s", exc)
+        quota = {"configured": True, "error": "quota unavailable"}
+    _quota_cache = (now, quota)
+    return quota
+
+
 def selected_model() -> str:
     cfg = settings()
     chosen = cfg.openrouter_model.strip()
@@ -189,6 +234,15 @@ async def generate(
                 return completion
             except RateLimited:
                 continue
+        # Say WHICH kind of limit, because "try again in a moment" is wrong
+        # advice if the daily allowance is gone until midnight UTC.
+        quota = await free_tier_quota()
+        if quota.get("remaining") == 0:
+            raise LlmUnavailable(
+                f"The free-model allowance for today is used up "
+                f"({quota.get('used')} of {quota.get('limit')} requests). It resets at "
+                "00:00 UTC. The CRM browser is still live."
+            ) from exc
         raise LlmUnavailable(
             "Every free model I am allowed to use is rate-limited right now. "
             "Give it a moment and try again."

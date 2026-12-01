@@ -84,6 +84,11 @@ export function useAgent() {
   const [model, setModel] = useState<string | null>(null);
   const [modelReady, setModelReady] = useState(true);
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
+  const [quota, setQuota] = useState<{
+    remaining?: number | null;
+    limit?: number | null;
+    used?: number | null;
+  } | null>(null);
 
   const ws = useRef<WebSocket | null>(null);
   const recog = useRef<SpeechRecognitionLike | null>(null);
@@ -153,9 +158,19 @@ export function useAgent() {
           setModel(message.model ?? null);
           setModelReady(Boolean(message.model_configured));
           setSecondsLeft(message.seconds_left ?? null);
+          setQuota(message.quota ?? null);
           if (!message.model_configured) {
             setNotice(
               'No language model is configured on the server, so the agent cannot think yet.',
+            );
+          } else if (message.quota?.remaining === 0) {
+            // Said on arrival rather than discovered on the first sentence.
+            // The free tier is 50 model requests a day and this is what being
+            // out of them looks like — throttled, not broken.
+            setNotice(
+              "The free model allowance for today is used up, so the agent cannot think " +
+                'right now. The CRM browser on the right is live and everything else works. ' +
+                'The allowance resets at 00:00 UTC.',
             );
           }
           break;
@@ -371,6 +386,7 @@ export function useAgent() {
     model,
     modelReady,
     secondsLeft,
+    quota,
     send,
     interrupt,
     startListening,

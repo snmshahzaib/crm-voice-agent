@@ -21,6 +21,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import llm
 from .browser import close_shared_browser
 from .config import settings
 from .session import Session, SessionLimit, manager
@@ -55,6 +56,7 @@ async def healthz() -> JSONResponse:
     return JSONResponse(
         {
             "ok": True,
+            "quota": await llm.free_tier_quota(),
             "sessions_active": manager.count(),
             "sessions_max": cfg.max_sessions,
             # Stated plainly so a reviewer opening the page knows whether the
@@ -102,6 +104,7 @@ async def ws_endpoint(ws: WebSocket) -> None:
                 "seconds_left": session.seconds_left,
                 "model_configured": bool(cfg.openrouter_api_key and cfg.openrouter_model),
                 "model": cfg.openrouter_model or None,
+                "quota": await llm.free_tier_quota(),
                 "fields": list(FIELDS),
                 "crm": cfg.crm_base_url,
             }

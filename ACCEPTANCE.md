@@ -73,11 +73,24 @@ three-way fallback, after a failed verification cost a 63-second turn.
 
 ## Remaining limitations
 
-- **OpenRouter's free tier is account-wide rate-limited**, and running the
-  scenario suite repeatedly exhausted it. Every free model on the allowlist is
-  throttled as of the last check. The agent handles it correctly — that is why
-  the fallback chain and the plain-language notice exist — but a clean
-  end-to-end run needs the quota to reset.
+- **The free-model daily allowance is used up, and this is the exact number.**
+  `GET /api/v1/key` reports `free_model_daily_requests: {used: 56, limit: 50,
+  remaining: 0}`. OpenRouter gives **50 free-model requests a day** to an
+  account that has purchased no credits (`is_free_tier: true`), resetting at
+  **00:00 UTC**. Selecting the model cost 9 and four scenario runs cost the
+  rest.
+
+  **Spend is `$0` of a `$5` key limit**, so nothing has been charged — that is
+  read from the same endpoint rather than asserted.
+
+  The app now *shows* this: a `0/50 free requests` chip in the header, a banner
+  on arrival, and a message that names the right remedy — *"the allowance for
+  today is used up (56 of 50 requests), it resets at 00:00 UTC"* — rather than
+  "try again in a moment", which would be wrong advice. **Everything except the
+  agent's thinking still works**: the CRM browser is live and streaming.
+
+  Purchasing 10 credits raises the cap to 1,000/day. That is a paid service and
+  has **not** been done.
 - **Speech recognition needs Chrome, Edge or Safari.** Firefox ships none, and
   recognition is server-side: audio leaves the browser. The text box is a full
   substitute and the UI says so.

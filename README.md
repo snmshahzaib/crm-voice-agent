@@ -212,8 +212,12 @@ free models advertise `tools`; that is metadata, and this is the evidence.
 - **Speech recognition needs Chrome, Edge or Safari.** Firefox has none, and
   recognition is server-based — audio leaves your browser. The text box does
   exactly the same thing.
-- **Free models are slower and less reliable** than paid ones. When one is
-  rate-limited the agent says so rather than pretending.
+- **Free models are slower and less reliable** than paid ones, and the free
+  tier allows **50 model requests a day** per account with no credits
+  purchased, resetting at 00:00 UTC. The header shows how many are left, and
+  when they run out the agent says exactly that rather than pretending or
+  advising you to retry. The validated fallback chain is tried first.
+  Everything other than the agent's thinking keeps working.
 - **It writes to a shared public demo.** Synthetic data only, one contact per
   session, nothing destructive, no bulk action.
 - **The live view is ~3 frames per second**, not video.
