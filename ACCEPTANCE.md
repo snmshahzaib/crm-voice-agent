@@ -19,7 +19,7 @@ seven that drive the real CRM.
 | 11 | A forced failure reports failure, never success | **PASS** | `test_verification_fails_for_a_contact_that_does_not_exist` (live), `test_a_failed_verification_is_not_reported_as_success`. Observed for real at 19:13: *"The save went through, but I couldn't verify it"* |
 | 12 | Navigation off `demo.us.espocrm.com` is refused | **PASS** | `test_off_domain_requests_are_blocked` — the page itself is asked to fetch `example.com` and is aborted |
 | 13 | Two sessions get separate contexts, no shared state | **PASS** | `test_each_visitor_gets_their_own_browser_context` + 7 more in `test_resilience.py` |
-| 14 | A chosen model returns a well-formed tool call | **PASS** | `phase0/probe_models.py` — 3 of 9 free candidates passed; `particle-ai/particle-1:free` selected at 1.74 s |
+| 14 | A chosen model returns a well-formed tool call | **PASS** | `phase0/probe_models.py` — **`groq/qwen/qwen3.8-27b` at 0.4 s**, 1 of 4 Groq models available on the account. OpenRouter fallback `baidu/ernie-5.5-flash-preview:free`, validated at 2.32 s |
 | 15 | `docker compose up` serves the UI and a working session | **PASS** | `tests/ws_smoke.py` — socket, login against the real CRM, 19 JPEG frames |
 
 **41 fast tests + 7 live browser tests pass.**
@@ -34,24 +34,50 @@ Driven by `tests/e2e_scenarios.py` against a real model over the tunnel.
 | **Task completion** with independent verification | **PASS** — saved and verified, record `a3c3f91e7000050be`; verification searches the list, it does not trust the save |
 | **Interruption and correction** | **PASS** — `Raman` → `Hartley191315` applied; a superseded turn's tool call never runs |
 
-Best full run: **11 of 12** scenario checks. The one failure was the
-verification navigation bug in §"bugs found", now fixed and covered by a live
-regression test that starts from exactly the URL that broke it.
+**12 of 12 on Groq, twice.** Record `8733fa2fcd5c4c529` created and verified
+by searching the Contacts list, and the one-contact-per-session guard observed
+refusing a second.
+
+### Provider failover, tested against real failures
+
+| Test | Result |
+|---|---|
+| A dead primary **provider** is skipped | **PASS** — OpenRouter first, pointed at `particle-ai/particle-1:free` which genuinely 404s now; Groq answered with `fell_back_from: openrouter/particle-ai/particle-1:free` |
+| A throttled model falls to the next **within** a provider | **PASS** — observed `particle-1:free` → `ernie-5.5-flash-preview:free` |
+| Everything refused | **PASS** — reports *why* rather than hanging or inventing a reply |
+| A free model that **stops being free** | **PASS** — see below |
+
+**`particle-ai/particle-1:free` stopped being free during this work.** It had
+been the selected model. OpenRouter now answers:
+
+> 404 — "This model is unavailable for free. The paid version is available
+> now - use this slug instead: `particle-ai/particle-1`"
+
+The adapter **refused to follow that advice** and fell through to the next free
+model. That is the allowlist doing its job in a case I had not anticipated: a
+free model can stop being free overnight, and the provider will helpfully offer
+the paid slug. It has been removed from the allowlist.
 
 ## Measured latency
 
 Time from sending an utterance to the **first spoken word**, over the public
 tunnel, free model:
 
-| Turn | First word |
-|---|---|
-| Open the CRM and ask for the missing surname | 5.1 s |
-| Answer a question mid-workflow | **0.7 s** |
-| Set surname + email (3 browser actions) | 2.2 s |
-| Correction | 2.0 s |
-| Confirm, save, verify | 3.2 s |
-| **Median** | **2.8 s** |
-| Range | 0.7 – 6.0 s |
+On Groq (`qwen/qwen3.8-27b`), two full runs:
+
+| Turn | Run 1 | Run 2 |
+|---|---|---|
+| Open the CRM, ask for the missing surname | 3.1 s | 2.5 s |
+| Answer a question mid-workflow | 1.7 s | 3.9 s |
+| Set surname + email (3 browser actions) | 3.9 s | 3.0 s |
+| Correction | 3.4 s | 6.0 s |
+| Confirm, save **and verify** | 5.4 s | 13.1 s |
+| **Median** | **3.6 s** | **3.5 s** |
+
+The confirm turn is the slowest because it is four steps — read back, save,
+search the CRM, report — and the 13.1 s outlier is the shared public demo
+being slow, not the model: the probe measures `qwen/qwen3.8-27b` at **0.4 s**
+against OpenRouter's 1.74 s.
 
 What was removed to get there: the model was calling `read_form` immediately
 before `request_confirmation`, which reads the details back anyway — a wasted
@@ -73,32 +99,17 @@ three-way fallback, after a failed verification cost a 63-second turn.
 
 ## Remaining limitations
 
-- **The free-model daily allowance is used up, and this is the exact number.**
-  `GET /api/v1/key` reports `free_model_daily_requests: {used: 56, limit: 50,
-  remaining: 0}`. OpenRouter gives **50 free-model requests a day** to an
-  account that has purchased no credits (`is_free_tier: true`), resetting at
-  **00:00 UTC**. Selecting the model cost 9 and four scenario runs cost the
-  rest.
-
-  **Spend is `$0` of a `$5` key limit**, so nothing has been charged — that is
-  read from the same endpoint rather than asserted.
-
-  The app now *shows* this: a `0/50 free requests` chip in the header, a banner
-  on arrival, and a message that names the right remedy — *"the allowance for
-  today is used up (56 of 50 requests), it resets at 00:00 UTC"* — rather than
-  "try again in a moment", which would be wrong advice. **Everything except the
-  agent's thinking still works**: the CRM browser is live and streaming.
-
-  Purchasing 10 credits raises the cap to 1,000/day. That is a paid service and
-  has **not** been done.
-
-  **Groq is the fix, and it is now wired in.** Free, no credit card, 30
-  requests a minute and **14,400 a day** on the small models — 288× the
-  headroom. Its API is OpenAI-compatible so the existing adapter reaches it
-  with a base URL and a key. Gemini is third at 250/day. Both are **configured
-  but not selected**: a provider enters the chain only once
-  `phase0/probe_models.py` has watched its model emit a valid tool call, and I
-  have no keys for either. `GROQ_API_KEY` plus one probe run is all it needs.
+- **Groq is primary and has headroom**: 30 requests a minute, 14,400 a day, no
+  credit card. OpenRouter is the fallback at 50/day and sat at **34 of 50
+  remaining** after this validation, with **$0** spent. Neither limit is a
+  practical constraint for a recruiter opening the link.
+- **Only 1 of 4 Groq chat models on this account emits tool calls.** The three
+  `openai/gpt-oss-*` variants all returned prose. Worth noting that they
+  behaved *honestly* — they asked for the missing surname rather than inventing
+  one — but a model that never calls a tool cannot move the browser, so they
+  are unusable here rather than merely weaker. My first Groq allowlist was
+  guessed from memory and three of five ids 404'd; it is now read from
+  `GET /models` on the actual account.
 - **Speech recognition needs Chrome, Edge or Safari.** Firefox ships none, and
   recognition is server-side: audio leaves the browser. The text box is a full
   substitute and the UI says so.

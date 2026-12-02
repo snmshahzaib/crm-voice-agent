@@ -32,13 +32,19 @@ class Settings(BaseSettings):
         "google/gemma-4-31b-it:free,"
         "google/gemma-4-26b-a4b-it:free,"
         "baidu/ernie-5.5-flash-preview:free,"
-        "particle-ai/particle-1:free,"
         "nvidia/nemotron-3.5-super-vl:free,"
         "nvidia/nemotron-3-ultra-550b-a55b:free,"
         "recursive/flint-v1.0:free,"
         "liquid/lfm-3-1.7b:free,"
         "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
     )
+    # `particle-ai/particle-1:free` was REMOVED on 2026-12-01. It had been the
+    # selected model; OpenRouter now answers 404 with "This model is
+    # unavailable for free. The paid version is available now - use this slug
+    # instead: particle-ai/particle-1". The adapter refused to follow that
+    # advice and fell through to the next free model, which is exactly what the
+    # allowlist exists for -- a free model can stop being free overnight.
+    #
     # Deliberately NOT on the allowlist: openrouter/auto, auto-code, auto-beta,
     # pareto-code, openrouter/free and typesafe/jev-router. They advertise
     # zero prompt cost and tool support, and they are ROUTERS -- they pick a
@@ -62,10 +68,14 @@ class Settings(BaseSettings):
     # Models that advertise tool use. NOT selected from this list -- a model
     # only becomes usable once phase0/probe_models.py has watched it emit a
     # valid call, exactly as with OpenRouter.
+    # Read from GET /models on the actual account, not from memory of Groq's
+    # catalogue. My first list was guessed and three of five ids 404'd --
+    # llama-3.3-70b-versatile, llama-3.1-8b-instant and llama-4-scout are not
+    # available here. Whisper, Orpheus and prompt-guard are excluded: speech
+    # and classification models, not chat.
     groq_model_allowlist: str = (
-        "llama-3.3-70b-versatile,llama-3.1-8b-instant,"
-        "openai/gpt-oss-120b,openai/gpt-oss-20b,"
-        "meta-llama/llama-4-scout-17b-16e-instruct"
+        "qwen/qwen3.8-27b,"
+        "openai/gpt-oss-120b,openai/gpt-oss-20b,openai/gpt-oss-safeguard-20b"
     )
 
     # ---- Google Gemini (free, no card) ----------------------------------

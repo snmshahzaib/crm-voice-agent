@@ -27,7 +27,10 @@ docker compose up --build       # http://127.0.0.1:8080
 
 Three free providers, tried in order. **Groq first** — no credit card, 30
 requests a minute and 14,400 a day, against OpenRouter's 50 a *day*. Gemini
-third at 250/day. All three speak the OpenAI chat-completions shape, so the
+third at 250/day, unconfigured.
+
+Active: **`groq/qwen/qwen3.8-27b`** (0.4 s), falling back to
+`openrouter/baidu/ernie-5.5-flash-preview:free`. Both validated. All three speak the OpenAI chat-completions shape, so the
 adapter reaches them with a base URL and a key rather than three SDKs.
 
 A provider enters the chain **only** once `probe_models.py` has watched its
