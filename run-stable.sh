@@ -1,29 +1,59 @@
 #!/usr/bin/env bash
 # Keep the demo publicly reachable for as long as this Mac is awake.
 #
-# Does three things the plain `run-public.sh` does not:
+# Three things the plain `run-public.sh` does not do:
 #
-#   1. Prefers TAILSCALE FUNNEL, whose URL is stable across restarts. A
-#      Cloudflare quick tunnel gets a NEW random hostname every time it
-#      starts, so any link already sent to a recruiter dies with the process.
-#   2. SUPERVISES the tunnel. If it drops, this restarts it rather than
-#      leaving a dead URL, and writes the current one to .public-url.
-#   3. Holds off sleep with `caffeinate`, because a sleeping Mac is an
-#      unreachable demo and that is the single likeliest way this goes wrong.
+#   1. REQUIRES Tailscale Funnel, whose URL is stable across restarts. A
+#      Cloudflare quick tunnel gets a new random hostname every time it starts,
+#      so a link already sent to a recruiter dies with the process. That is the
+#      failure worth preventing, so a quick tunnel has to be asked for by name
+#      with --allow-quick-tunnel and is labelled local-testing-only.
+#   2. Supervises the tunnel, and writes the live URL to .public-url.
+#   3. Holds off idle sleep with `caffeinate`, because a sleeping Mac is an
+#      unreachable demo and that is the likeliest way this goes wrong.
 #
-# Ctrl-C stops the tunnel and releases the sleep hold. The container keeps
+# Ctrl-C releases the sleep hold and takes the tunnel down. The container keeps
 # running; `docker compose down` stops it.
 set -uo pipefail
 
 cd "$(dirname "$0")"
 URL_FILE=".public-url"
+PORT=8080
 
 say() { printf '\n==> %s\n' "$*"; }
 fail() { printf 'FAILED: %s\n' "$*" >&2; exit 1; }
 
+ALLOW_QUICK=0
+for arg in "$@"; do
+  case "$arg" in
+    --allow-quick-tunnel) ALLOW_QUICK=1 ;;
+    *) fail "unknown argument $arg (only --allow-quick-tunnel)" ;;
+  esac
+done
+
 [ -f .env ] || fail "no .env. Copy .env.example and add GROQ_API_KEY."
 grep -q '^GROQ_API_KEY=.\+' .env || grep -q '^OPENROUTER_API_KEY=.\+' .env \
   || fail "no model provider key in .env."
+
+# macOS ships no `timeout(1)`, and it is needed here: `tailscale funnel --bg`
+# does NOT fail fast when the tailnet cannot serve it. It blocks and retries,
+# and the first version of this script hung for ten minutes instead of saying
+# why.
+with_timeout() {
+  local seconds="$1"; shift
+  "$@" &
+  local pid=$! waited=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$waited" -ge "$seconds" ]; then
+      kill -9 "$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null
+      return 124
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  wait "$pid"
+}
 
 # ---------------------------------------------------------------------------
 # The app
@@ -33,23 +63,37 @@ docker compose up -d --build || fail "the container did not start"
 
 printf '  waiting for /healthz'
 deadline=$(( $(date +%s) + 180 ))
-until curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1; do
-  [ "$(date +%s)" -lt "$deadline" ] || { printf '\n'; docker compose logs --tail 40 >&2; fail "never became healthy"; }
-  printf '.'; sleep 2
+until curl -fsS "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; do
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    printf '\n'
+    docker compose logs --tail 40 >&2
+    fail "never became healthy"
+  fi
+  printf '.'
+  sleep 2
 done
 printf ' ok\n'
-curl -s http://127.0.0.1:8080/healthz | python3 -m json.tool 2>/dev/null | head -12
+curl -s "http://127.0.0.1:${PORT}/healthz" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print("  providers:", d["providers"], " primary:", d["model"])
+' 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # Keep the machine awake
 # ---------------------------------------------------------------------------
 # `-i` prevents idle sleep, `-m` keeps the disk awake. It does NOT stop a lid
-# close on battery, which is the one case nothing here can prevent.
+# close on battery, and nothing can.
 caffeinate -i -m &
 CAFFEINATE_PID=$!
-say "holding off sleep (caffeinate pid $CAFFEINATE_PID)"
+say "holding off idle sleep (caffeinate pid $CAFFEINATE_PID)"
 
+CLEANED=0
 cleanup() {
+  # Guarded: the trap covers EXIT as well as INT and TERM, so without this it
+  # ran several times and printed "stopping" once per signal.
+  [ "$CLEANED" -eq 1 ] && return
+  CLEANED=1
   printf '\n==> stopping\n'
   kill "$CAFFEINATE_PID" 2>/dev/null
   kill "${TUNNEL_PID:-0}" 2>/dev/null
@@ -60,37 +104,72 @@ trap cleanup EXIT INT TERM
 # ---------------------------------------------------------------------------
 # The tunnel
 # ---------------------------------------------------------------------------
-tailscale_ready() {
-  command -v tailscale >/dev/null || return 1
-  tailscale status >/dev/null 2>&1 || return 1
+explain_funnel_refusal() {
+  # Echo whichever reason Tailscale gave, including its own one-click enable
+  # URL. Better than hand-written admin-console paths: those were a guess, and
+  # are one console redesign away from being wrong.
+  local out="$1" link
+  link="$(printf '%s' "$out" | grep -oE 'https://login\.tailscale\.com/[^ ]+' | head -1)"
+
+  printf '\n' >&2
+  if printf '%s' "$out" | grep -q 'Funnel is not enabled'; then
+    printf 'Funnel is not enabled for this tailnet yet. One click, free, no card:\n\n' >&2
+    printf '    %s\n\n' "${link:-https://login.tailscale.com/admin/settings/features}" >&2
+  elif printf '%s' "$out" | grep -qi 'tls cert\|certificate'; then
+    printf 'This tailnet cannot issue TLS certificates, which Funnel needs.\n' >&2
+    printf 'Enable HTTPS, then re-run:\n\n' >&2
+    printf '    %s\n\n' "${link:-https://login.tailscale.com/admin/dns}" >&2
+  else
+    return 1
+  fi
+  printf 'Then run this script again.\n' >&2
+  printf 'First-time DNS propagation can take up to 10 minutes.\n\n' >&2
+  printf 'For LOCAL testing only, a disposable URL:\n' >&2
+  printf '    ./run-stable.sh --allow-quick-tunnel\n\n' >&2
   return 0
 }
 
-if tailscale_ready; then
-  HOSTNAME_TS="$(tailscale status --json 2>/dev/null \
-    | python3 -c 'import json,sys; print((json.load(sys.stdin).get("Self") or {}).get("DNSName","").rstrip("."))')"
+if command -v tailscale >/dev/null && tailscale status >/dev/null 2>&1; then
+  HOST_TS="$(tailscale status --json 2>/dev/null | python3 -c '
+import json, sys
+print((json.load(sys.stdin).get("Self") or {}).get("DNSName", "").rstrip("."))
+')"
+  [ -n "$HOST_TS" ] || fail "tailscale is running but reports no DNS name"
+
   say "using Tailscale Funnel (stable URL)"
-  tailscale funnel --bg 8080 >/dev/null 2>&1 \
-    || fail "tailscale funnel refused. Enable HTTPS and Funnel for this tailnet in the admin console, then re-run."
-  URL="https://${HOSTNAME_TS}"
-  printf '%s\n' "$URL" > "$URL_FILE"
-  printf '\n  PUBLIC URL (stable): %s\n' "$URL"
-  printf '  It survives restarts of this script and of the Mac.\n'
-  printf '\n  Ctrl-C to take it down.\n'
-  # Funnel runs in the Tailscale daemon, so there is no child process to
-  # supervise -- just hold the sleep lock open.
-  while :; do sleep 60; done
+  if with_timeout 25 tailscale funnel --bg "$PORT" >/tmp/funnel.out 2>&1; then
+    URL="https://${HOST_TS}"
+    printf '%s\n' "$URL" > "$URL_FILE"
+    printf '\n  PUBLIC URL (stable): %s\n' "$URL"
+    printf '  Unchanged by restarting this script, the container or the Mac.\n'
+    printf '\n  Ctrl-C to take it down.\n'
+    # Funnel runs inside the Tailscale daemon, so there is no child process to
+    # supervise. This loop only holds the sleep lock open.
+    while :; do sleep 60; done
+  fi
+
+  FUNNEL_OUT="$(cat /tmp/funnel.out 2>/dev/null)"
+  printf '\n%s\n' "$FUNNEL_OUT" >&2
+  explain_funnel_refusal "$FUNNEL_OUT" && exit 1
+  fail "tailscale funnel did not come up within 25s; its output is above."
 fi
 
-command -v cloudflared >/dev/null \
-  || fail "neither Tailscale nor cloudflared is available. brew install cloudflared"
+if [ "$ALLOW_QUICK" -ne 1 ]; then
+  fail "Tailscale is not running, and a random quick-tunnel URL is not an
+       acceptable substitute for a submission. Start it with:
+         sudo brew services start tailscale && tailscale up
+       Or, for local testing only:
+         ./run-stable.sh --allow-quick-tunnel"
+fi
 
-say 'using a Cloudflare quick tunnel (URL changes on every restart)'
-printf '  For a stable URL, see HOSTING.md -- it is two commands.\n'
+command -v cloudflared >/dev/null || fail "cloudflared is not installed."
+
+say 'using a Cloudflare quick tunnel -- LOCAL TESTING ONLY'
+printf '  This URL is random and dies with this process. Do not send it to anyone.\n'
 
 while :; do
   LOG="$(mktemp)"
-  cloudflared tunnel --url http://127.0.0.1:8080 > "$LOG" 2>&1 &
+  cloudflared tunnel --url "http://127.0.0.1:${PORT}" > "$LOG" 2>&1 &
   TUNNEL_PID=$!
 
   URL=""
@@ -108,11 +187,11 @@ while :; do
   fi
 
   printf '%s\n' "$URL" > "$URL_FILE"
-  printf '\n  PUBLIC URL: %s\n' "$URL"
+  printf '\n  PUBLIC URL (disposable): %s\n' "$URL"
   printf '  Written to %s. Ctrl-C to take it down.\n\n' "$URL_FILE"
 
-  # Supervise. A dropped quick tunnel means a dead link, so it is restarted --
-  # and the new URL is printed, because it WILL be a different one.
+  # A dropped quick tunnel is a dead link, so it is restarted -- and the new
+  # URL printed, because it WILL be different.
   wait "$TUNNEL_PID"
   printf '\nthe tunnel exited; restarting it. The URL will change.\n' >&2
   rm -f "$LOG"
