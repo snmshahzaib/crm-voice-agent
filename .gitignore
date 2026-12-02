@@ -18,3 +18,4 @@ phase0/findings/*.json
 
 # Built frontend (FastAPI serves it; built in the image)
 frontend/dist/
+.public-url

@@ -42,9 +42,16 @@ silently, mid-demo.
 For a public HTTPS URL (no account, no cost):
 
 ```sh
-brew install cloudflared
-./run-public.sh                 # prints the public URL
+./run-stable.sh                 # prints the URL, supervises the tunnel,
+                                # and holds off sleep
 ```
+
+**Hosting is the weak point, not the model.** No free host can run Chromium in
+2 GB without a payment method — checked against each vendor's own docs in
+[`HOSTING.md`](HOSTING.md). So this runs on a Mac behind a tunnel.
+**Tailscale Funnel** gives a stable URL free with no card and is worth the two
+commands; a Cloudflare quick tunnel needs nothing but changes hostname on every
+restart. Either way the Mac has to be awake.
 
 Verified working through the tunnel: `wss://` upgrades, login against the real
 CRM, and 18 live frames. The URL lives only while `run-public.sh` runs, which
