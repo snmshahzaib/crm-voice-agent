@@ -109,10 +109,10 @@ explain_funnel_refusal() {
   # URL. Better than hand-written admin-console paths: those were a guess, and
   # are one console redesign away from being wrong.
   local out="$1" link
-  link="$(printf '%s' "$out" | grep -oE 'https://login\.tailscale\.com/[^ ]+' | head -1)"
+  link="$(printf '%s' "$out" | grep -oE 'https://login\.tailscale\.com/[^ ]+' | head -1 || true)"
 
   printf '\n' >&2
-  if printf '%s' "$out" | grep -q 'Funnel is not enabled'; then
+  if [[ "$out" == *'Funnel is not enabled'* ]]; then
     printf 'Funnel is not enabled for this tailnet yet. Both steps, free, no card.\n\n' >&2
     # HTTPS certificates are a PREREQUISITE, and the Funnel link alone cannot
     # satisfy it -- `tailscale cert` answered "your Tailscale account does not
@@ -126,7 +126,10 @@ explain_funnel_refusal() {
     printf '       %s\n\n' "${link:-https://login.tailscale.com/admin/settings/features}" >&2
     printf '  Check step 1 worked before step 2:\n' >&2
     printf '       tailscale cert %s\n\n' "${HOST_TS:-<machine>.<tailnet>.ts.net}" >&2
-  elif printf '%s' "$out" | grep -qi 'tls cert\|certificate'; then
+  # `${out,,}` would be cleaner but macOS ships bash 3.2, where it is a
+  # runtime "bad substitution" that `bash -n` does not catch.
+  elif [[ "$(printf '%s' "$out" | tr 'A-Z' 'a-z')" == *'tls cert'* \
+       || "$(printf '%s' "$out" | tr 'A-Z' 'a-z')" == *certificate* ]]; then
     printf 'This tailnet cannot issue TLS certificates, which Funnel needs.\n' >&2
     printf 'Enable HTTPS, then re-run:\n\n' >&2
     printf '    %s\n\n' "${link:-https://login.tailscale.com/admin/dns}" >&2
@@ -175,7 +178,7 @@ print((json.load(sys.stdin).get("Self") or {}).get("DNSName", "").rstrip("."))
 
   # Both outcomes print something, so the success string is what distinguishes
   # them -- never the exit status, which the kill above decides.
-  if ! printf '%s' "$FUNNEL_OUT" | grep -q 'Available on the internet'; then
+  if [[ "$FUNNEL_OUT" != *'Available on the internet'* ]]; then
     printf '\n%s\n' "$FUNNEL_OUT" >&2
     explain_funnel_refusal "$FUNNEL_OUT" && exit 1
     fail "tailscale funnel did not come up, and did not say why."
