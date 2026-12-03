@@ -11,19 +11,32 @@ container or the machine cannot change it.
 
 ---
 
-## One click still needed
+## Two steps still needed, in this order
 
-Tailscale is authenticated, but Funnel is not yet enabled for the tailnet. It
-said so itself, with a link for this exact machine:
+Tailscale is authenticated, but Funnel is still refused. The Funnel link alone
+**cannot** fix it: the underlying blocker is that this tailnet cannot issue TLS
+certificates, which Funnel is built on.
 
 ```
-Funnel is not enabled on your tailnet.
-To enable, visit:
-    https://login.tailscale.com/admin/settings/features
+$ tailscale cert shahzaibs-macbook-pro.tail9a9077.ts.net
+500 Internal Server Error: your Tailscale account does not support getting TLS certs
 ```
 
-Free, no card. Click it, then `./run-stable.sh`. First-time DNS propagation can
-take up to ten minutes.
+Meanwhile `tailscale funnel` only ever says "Funnel is not enabled on your
+tailnet", which is why enabling Funnel first looks like it should work and then
+changes nothing. Both are free and need no card.
+
+**1. Enable HTTPS first** — https://login.tailscale.com/admin/dns, the
+*HTTPS Certificates* panel. Confirm it took:
+
+```sh
+tailscale cert shahzaibs-macbook-pro.tail9a9077.ts.net   # must not 500
+```
+
+**2. Then enable Funnel for this machine** —
+https://login.tailscale.com/admin/settings/features
+
+Then `./run-stable.sh`. First-time DNS propagation can take up to ten minutes.
 
 `run-stable.sh` **will not** hand back a random Cloudflare URL instead — that
 now has to be asked for by name (`--allow-quick-tunnel`) and is labelled

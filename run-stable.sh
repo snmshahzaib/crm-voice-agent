@@ -113,8 +113,19 @@ explain_funnel_refusal() {
 
   printf '\n' >&2
   if printf '%s' "$out" | grep -q 'Funnel is not enabled'; then
-    printf 'Funnel is not enabled for this tailnet yet. One click, free, no card:\n\n' >&2
-    printf '    %s\n\n' "${link:-https://login.tailscale.com/admin/settings/features}" >&2
+    printf 'Funnel is not enabled for this tailnet yet. Both steps, free, no card.\n\n' >&2
+    # HTTPS certificates are a PREREQUISITE, and the Funnel link alone cannot
+    # satisfy it -- `tailscale cert` answered "your Tailscale account does not
+    # support getting TLS certs" while the funnel command was still only
+    # saying "Funnel is not enabled". Enabling Funnel first appears to work and
+    # then does nothing, so the order is printed explicitly.
+    printf '  1. Enable HTTPS (do this FIRST -- Funnel cannot work without it):\n' >&2
+    printf '       https://login.tailscale.com/admin/dns\n' >&2
+    printf '       The "HTTPS Certificates" panel, then Enable HTTPS.\n\n' >&2
+    printf '  2. Then enable Funnel for this machine:\n' >&2
+    printf '       %s\n\n' "${link:-https://login.tailscale.com/admin/settings/features}" >&2
+    printf '  Check step 1 worked before step 2:\n' >&2
+    printf '       tailscale cert %s\n\n' "${HOST_TS:-<machine>.<tailnet>.ts.net}" >&2
   elif printf '%s' "$out" | grep -qi 'tls cert\|certificate'; then
     printf 'This tailnet cannot issue TLS certificates, which Funnel needs.\n' >&2
     printf 'Enable HTTPS, then re-run:\n\n' >&2
