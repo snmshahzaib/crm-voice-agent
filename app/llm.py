@@ -9,7 +9,7 @@ an unknown hour, that is the whole problem.
 
 | Provider | Free limits | Card needed |
 |---|---|---|
-| **Groq** | 30/min, **14,400/day** (small models) | no |
+| **Groq** | 1,000 req/day but **8,000 tokens/MINUTE** -- the real ceiling | no |
 | Gemini | 10/min, 250/day | no |
 | OpenRouter | 20/min, **50/day** | no |
 

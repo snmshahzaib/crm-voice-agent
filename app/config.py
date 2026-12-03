@@ -34,10 +34,17 @@ class Settings(BaseSettings):
         "baidu/ernie-5.5-flash-preview:free,"
         "nvidia/nemotron-3.5-super-vl:free,"
         "nvidia/nemotron-3-ultra-550b-a55b:free,"
-        "recursive/flint-v1.0:free,"
         "liquid/lfm-3-1.7b:free,"
         "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
     )
+    # `recursive/flint-v1.0:free` was REMOVED on 2026-12-03, the second entry
+    # to die this way. OpenRouter answers 404: "no longer available on
+    # OpenRouter: no provider serves this model anymore". It had been the only
+    # configured fallback, so the chain's last hop was a corpse -- a wasted
+    # round trip at the exact moment the primary was already failing.
+    #
+    # Checked by listing GET /models and diffing the allowlist against it,
+    # rather than by waiting for the next 404 in the logs.
     # `particle-ai/particle-1:free` was REMOVED on 2026-12-01. It had been the
     # selected model; OpenRouter now answers 404 with "This model is
     # unavailable for free. The paid version is available now - use this slug
@@ -55,10 +62,20 @@ class Settings(BaseSettings):
     #
     # Investigated because OpenRouter's free tier is 50 requests a DAY without
     # purchased credits, and selecting a model plus four scenario runs spent
-    # it. Groq's free tier needs no card and allows 30 requests a minute with
-    # 14,400 a day on the small models -- 288x the headroom, which is the
-    # difference between a demo a recruiter can open any time and one that is
-    # out of allowance.
+    # it. Groq's free tier needs no card and is far roomier on REQUESTS.
+    #
+    # But requests are not the binding limit, and the figure this comment used
+    # to carry ("30 a minute, 14,400 a day") was not the one that bites. Read
+    # from Groq's own x-ratelimit headers on this account on 2026-12-03:
+    #
+    #     x-ratelimit-limit-requests: 1000
+    #     x-ratelimit-limit-tokens:   8000   <-- per MINUTE
+    #
+    # One agent turn costs ~1,000-1,500 total tokens, because every request
+    # carries the system prompt plus all eight tool schemas. So roughly FIVE
+    # TO EIGHT TURNS A MINUTE before Groq returns 429 and the chain falls
+    # through to OpenRouter's 50-a-day tier. That is the real ceiling, and it
+    # is why the fallback chain is load-bearing rather than decorative.
     #
     # Its API is OpenAI-compatible, so the existing adapter reaches it with
     # nothing but a base URL and a key.

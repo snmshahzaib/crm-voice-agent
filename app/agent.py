@@ -140,21 +140,30 @@ class Agent:
                 }
             if completion.text:
                 yield {"type": "say", "text": completion.text}
-            self._remember(
-                {
-                    "role": "assistant",
-                    "content": completion.text or None,
-                    "tool_calls": [
-                        {
-                            "id": f"call_{step}_{i}",
-                            "type": "function",
-                            "function": {"name": c.name, "arguments": json.dumps(c.arguments)},
-                        }
-                        for i, c in enumerate(completion.tool_calls)
-                    ]
-                    or None,
-                }
-            )
+            # Groq REJECTS `"tool_calls": null` -- 400, "Value is not
+            # nullable" -- where OpenRouter quietly accepts it. So the key is
+            # OMITTED when the model only talked, never set to None.
+            #
+            # Sending it cost more than a single request: the moment one plain
+            # reply entered the history, EVERY later Groq call in that session
+            # 400'd on it, silently demoting the primary provider to
+            # OpenRouter's 50-a-day tier for the rest of the conversation. The
+            # fallback chain worked perfectly and that is exactly why it went
+            # unnoticed -- the demo kept answering.
+            assistant: dict[str, Any] = {"role": "assistant"}
+            if completion.tool_calls:
+                assistant["content"] = completion.text or None
+                assistant["tool_calls"] = [
+                    {
+                        "id": f"call_{step}_{i}",
+                        "type": "function",
+                        "function": {"name": c.name, "arguments": json.dumps(c.arguments)},
+                    }
+                    for i, c in enumerate(completion.tool_calls)
+                ]
+            else:
+                assistant["content"] = completion.text or ""
+            self._remember(assistant)
 
             if not completion.tool_calls:
                 return  # the model chose to talk, which is a complete turn

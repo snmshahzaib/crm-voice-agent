@@ -137,6 +137,39 @@ print((json.load(sys.stdin).get("Self") or {}).get("DNSName", "").rstrip("."))
   [ -n "$HOST_TS" ] || fail "tailscale is running but reports no DNS name"
 
   say "using Tailscale Funnel (stable URL)"
+
+  # `tailscale funnel --bg` does NOT report a refusal. When Funnel is not
+  # permitted for the tailnet it BLOCKS AND RETRIES, writing nothing at all --
+  # so the watchdog fired on an EMPTY /tmp/funnel.out and the one thing worth
+  # printing, Tailscale's own one-click enable link, was lost. Measured: the
+  # foreground form prints that refusal in about a second.
+  #
+  # So ask in the foreground first, and only commit to --bg once Funnel is
+  # known to be permitted.
+  funnel_preflight() {
+    : > /tmp/funnel.out
+    tailscale funnel "$PORT" >/tmp/funnel.out 2>&1 &
+    local probe=$! waited=0
+    while [ "$waited" -lt 12 ]; do
+      [ -s /tmp/funnel.out ] && break
+      sleep 1
+      waited=$((waited + 1))
+    done
+    kill -9 "$probe" 2>/dev/null
+    wait "$probe" 2>/dev/null
+  }
+
+  funnel_preflight
+  FUNNEL_OUT="$(cat /tmp/funnel.out 2>/dev/null)"
+
+  # Both outcomes print something, so the success string is what distinguishes
+  # them -- never the exit status, which the kill above decides.
+  if ! printf '%s' "$FUNNEL_OUT" | grep -q 'Available on the internet'; then
+    printf '\n%s\n' "$FUNNEL_OUT" >&2
+    explain_funnel_refusal "$FUNNEL_OUT" && exit 1
+    fail "tailscale funnel did not come up, and did not say why."
+  fi
+
   if with_timeout 25 tailscale funnel --bg "$PORT" >/tmp/funnel.out 2>&1; then
     URL="https://${HOST_TS}"
     printf '%s\n' "$URL" > "$URL_FILE"
@@ -148,10 +181,8 @@ print((json.load(sys.stdin).get("Self") or {}).get("DNSName", "").rstrip("."))
     while :; do sleep 60; done
   fi
 
-  FUNNEL_OUT="$(cat /tmp/funnel.out 2>/dev/null)"
-  printf '\n%s\n' "$FUNNEL_OUT" >&2
-  explain_funnel_refusal "$FUNNEL_OUT" && exit 1
-  fail "tailscale funnel did not come up within 25s; its output is above."
+  printf '\n%s\n' "$(cat /tmp/funnel.out 2>/dev/null)" >&2
+  fail "Funnel is permitted but 'funnel --bg' did not come up within 25s."
 fi
 
 if [ "$ALLOW_QUICK" -ne 1 ]; then

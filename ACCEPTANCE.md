@@ -99,10 +99,18 @@ three-way fallback, after a failed verification cost a 63-second turn.
 
 ## Remaining limitations
 
-- **Groq is primary and has headroom**: 30 requests a minute, 14,400 a day, no
-  credit card. OpenRouter is the fallback at 50/day and sat at **34 of 50
-  remaining** after this validation, with **$0** spent. Neither limit is a
-  practical constraint for a recruiter opening the link.
+- **Groq is primary, and its headroom is smaller than this document first
+  claimed.** The figure here was 30 requests a minute and 14,400 a day. Those
+  are real, but they are not the limit that bites: measured from Groq's own
+  `x-ratelimit` headers on 2026-12-03, the account allows **8,000 tokens a
+  minute**, and one agent turn costs ~1,000–1,500 because the system prompt
+  and all eight tool schemas are resent every request. That is **5–8 turns a
+  minute** before a 429.
+
+  In practice a reviewer talking at a normal pace stays inside it, and the
+  chain falls through to OpenRouter when they do not. But a *rapid* sequence of
+  utterances will cross it, so the fallback chain is load-bearing rather than
+  decorative. OpenRouter is the fallback at 50/day, with **$0** spent.
 - **Only 1 of 4 Groq chat models on this account emits tool calls.** The three
   `openai/gpt-oss-*` variants all returned prose. Worth noting that they
   behaved *honestly* — they asked for the missing surname rather than inventing

@@ -419,3 +419,48 @@ async def test_a_second_form_is_refused_at_the_agent(rig):
     assert ("open_create_form", ()) not in browser.calls
     refused = [e for e in events if e["type"] == "action_end" and not e["ok"]]
     assert refused and "already created" in refused[0]["summary"]
+
+
+async def test_a_plain_reply_never_puts_a_null_tool_calls_in_the_history(rig):
+    """Groq 400s on `"tool_calls": null`; OpenRouter accepts it.
+
+    So one plain reply used to poison the history and every subsequent Groq
+    call failed on it for the rest of the session -- which the fallback chain
+    hid perfectly, because the demo carried on answering via OpenRouter's
+    50-a-day tier. The assertion is on the SHAPE of what is sent, since that
+    is the thing Groq rejects.
+    """
+    agent, browser, workflow, monkeypatch = rig
+    seen: list[list[dict]] = []
+
+    async def capturing(messages, **kwargs):  # noqa: ANN001, ANN003
+        seen.append([dict(m) for m in messages])
+        # First a plain reply, then a tool call, then a plain reply again.
+        if len(seen) == 1:
+            return llm.Completion(text="I can fill names, email and phone.")
+        if len(seen) == 2:
+            return llm.Completion(text=None, tool_calls=[call("navigate_to_contacts")])
+        return llm.Completion(text="Done.")
+
+    monkeypatch.setattr(llm, "generate", capturing)
+
+    await drain(agent, "what fields can you fill?")
+    await drain(agent, "open the contacts list")
+
+    assert len(seen) >= 3, "the loop should have made at least three model calls"
+
+    for turn in seen:
+        for message in turn:
+            if message.get("role") != "assistant":
+                continue
+            if "tool_calls" in message:
+                assert message["tool_calls"] is not None, (
+                    "an assistant message carried tool_calls=None; Groq rejects "
+                    "this with 400 'Value is not nullable'"
+                )
+                assert isinstance(message["tool_calls"], list)
+                assert message["tool_calls"], "an empty tool_calls list is equally invalid"
+            else:
+                # No tool calls means content must be a real string, because
+                # content and tool_calls cannot both be absent or null.
+                assert isinstance(message.get("content"), str)

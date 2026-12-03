@@ -25,9 +25,16 @@ uv run python phase0/probe_models.py        # pick a model from evidence
 docker compose up --build       # http://127.0.0.1:8080
 ```
 
-Three free providers, tried in order. **Groq first** — no credit card, 30
-requests a minute and 14,400 a day, against OpenRouter's 50 a *day*. Gemini
-third at 250/day, unconfigured.
+Three free providers, tried in order. **Groq first** — no credit card, and
+far roomier than OpenRouter's 50 a *day*. Gemini third at 250/day,
+unconfigured.
+
+Groq's binding limit is **tokens, not requests**: measured **8,000 a minute**,
+against ~1,000–1,500 per turn, because the system prompt and all eight tool
+schemas ride along on every request. That is **5–8 turns a minute** before a
+429. So the fallback chain is load-bearing, not decorative — and the figure
+this README used to quote (30/min, 14,400/day) was the one that doesn't
+bite.
 
 Active: **`groq/qwen/qwen3.8-27b`** (0.4 s), falling back to
 `openrouter/baidu/ernie-5.5-flash-preview:free`. Both validated. All three speak the OpenAI chat-completions shape, so the

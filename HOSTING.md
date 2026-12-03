@@ -113,10 +113,13 @@ Not re-run — the key arrived last session and the validation is recorded in
 
 | | |
 |---|---|
-| **Primary** | `groq/qwen/qwen3.8-27b` — 0.4 s, 30 req/min, **14,400/day**, no card |
+| **Primary** | `groq/qwen/qwen3.8-27b` — 0.4 s, no card, but **8,000 tokens/min** = 5–8 turns/min |
 | **Fallback** | `openrouter/baidu/ernie-5.5-flash-preview:free` — 50/day, **$0** spent |
 | Validated | 12/12 scenario checks on Groq, twice, through the public URL |
 | Failover | tested against a real failure, not a simulated one |
 
-Groq's 14,400 requests a day is the reason the model side is no longer the
-fragile part. **Hosting is.**
+Groq's request allowance is generous, but its **8,000 tokens a minute** is
+not: that is 5–8 agent turns before a 429, measured from its own
+`x-ratelimit` headers. So the model side is not as solid as this document
+previously claimed — the fallback chain carries real load. **Hosting is still
+the weaker of the two.**
