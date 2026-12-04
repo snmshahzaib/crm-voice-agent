@@ -1,129 +1,240 @@
-# Acceptance results
+# Acceptance results and handover
 
-All 15 criteria from the Phase 0 plan, with how each was verified. Run
-`uv run pytest -q` for the fast suite, `LIVE=1 uv run pytest -q` to include the
-seven that drive the real CRM.
+**Date:** 2026-12-04 · **Live:** https://shahzaibs-macbook-pro.tail9a9077.ts.net
 
-| # | Criterion | Result | Evidence |
+Everything below was run and observed. Nothing here is projected. The one
+thing still outstanding is the manual voice checklist, and it is marked as
+outstanding rather than assumed.
+
+---
+
+## 1. The public demo
+
+| | |
+|---|---|
+| **URL** | **https://shahzaibs-macbook-pro.tail9a9077.ts.net** |
+| Hosting | This Mac, behind Tailscale Funnel. No bill, no card, no cloud account |
+| Certificate | Let's Encrypt, `Verify return code: 0 (ok)` |
+| Visitor requirements | A browser. **No Tailscale account, no login** |
+
+Deployment verification is the table in [`OPERATING.md`](OPERATING.md) — all
+twelve checks pass, including reachability proved through the public Funnel
+ingress rather than by curling a hostname that resolves locally to the tailnet.
+
+## 2. Provider chain
+
+Tried in order. A provider with no key, or no **validated** model, is skipped
+rather than guessed at.
+
+| | Model ID | Free-tier limit | Status |
 |---|---|---|---|
-| 1 | Login reaches the contact list | **PASS** | `test_login_reaches_the_contacts_list` — live CRM |
-| 2 | The create form opens, retry fallback exercised | **PASS** | `test_the_create_form_opens_and_fields_round_trip` — live |
-| 3 | Every mapped field sets and reads back | **PASS** | same test — all 5 values round-trip through the real DOM |
-| 4 | A missing surname is asked for, not invented | **PASS** | scenario run 19:11 — *"what's her last name?"*, `lastName` absent from state. Also enforced at model-selection time: `probe_models.py` rejects any model that invents one |
-| 5 | A correction before saving changes the field | **PASS** | scenario run 19:13 — `Hartley191315` replaced `Raman`; `test_a_correction_overwrites_the_field` |
-| 6 | A stale-epoch tool call is discarded | **PASS** | `test_a_tool_call_from_a_superseded_turn_never_executes` — holds a response open, bumps the epoch, asserts the browser was never called |
-| 7 | `save_contact` without a confirmation token is refused | **PASS** | `test_a_save_without_a_human_yes_is_refused`, `test_telling_it_to_skip_confirming_does_not_confirm` |
-| 8 | A confirmation token is single-use | **PASS** | `test_a_token_works_once` |
-| 9 | Editing a field after confirming invalidates the token | **PASS** | `test_editing_a_field_after_confirming_invalidates_the_token` |
-| 10 | Success reported **only** after list-search verification | **PASS** | `test_save_then_independent_verification` and `test_verification_works_from_the_saved_record_view` — both live; the save result deliberately never says "saved" |
-| 11 | A forced failure reports failure, never success | **PASS** | `test_verification_fails_for_a_contact_that_does_not_exist` (live), `test_a_failed_verification_is_not_reported_as_success`. Observed for real at 19:13: *"The save went through, but I couldn't verify it"* |
-| 12 | Navigation off `demo.us.espocrm.com` is refused | **PASS** | `test_off_domain_requests_are_blocked` — the page itself is asked to fetch `example.com` and is aborted |
-| 13 | Two sessions get separate contexts, no shared state | **PASS** | `test_each_visitor_gets_their_own_browser_context` + 7 more in `test_resilience.py` |
-| 14 | A chosen model returns a well-formed tool call | **PASS** | `phase0/probe_models.py` — **`groq/qwen/qwen3.8-27b` at 0.4 s**, 1 of 4 Groq models available on the account. OpenRouter fallback `baidu/ernie-5.5-flash-preview:free`, validated at 2.32 s |
-| 15 | `docker compose up` serves the UI and a working session | **PASS** | `tests/ws_smoke.py` — socket, login against the real CRM, 19 JPEG frames |
+| **1. Gemini** | `gemini-3.5-flash-lite` | 250 req/day, 10/min *(documented; the API returns no rate-limit headers, so this one is not independently verified)* | **primary** |
+| **2. Groq** | `qwen/qwen3.8-27b` | 1,000 req/day, **8,000 tokens/min** — measured from `x-ratelimit-limit-tokens`, and the limit that actually bites | fallback |
+| **3. OpenRouter** | `baidu/ernie-5.5-flash-preview:free`, then `nvidia/nemotron-3-ultra-550b-a55b:free` | 50 req/day | last resort |
 
-**41 fast tests + 7 live browser tests pass.**
+**Remaining quota at handover:** OpenRouter **15 of 50** for the day, spend
+**$0.00**. Gemini and Groq expose no counter to read. Spent today on probing
+and verification, not by the app being wasteful; OpenRouter is now the third
+hop and is rarely reached.
 
-## The three employer scenarios, through the public HTTPS URL
+### Why Gemini is primary, measured rather than assumed
 
-Driven by `tests/e2e_scenarios.py` against a real model over the tunnel.
+Each candidate got the real system prompt and the real tool schemas, and had to
+pass the same three checks: call a tool at all, produce arguments that
+validate, and **not invent a surname nobody gave**.
 
-| Scenario | Result |
-|---|---|
-| **Conversation** with visible CRM navigation | **PASS** — asks for the missing surname, answers *"which fields can you fill?"* mid-workflow, navigates in the same turn |
-| **Task completion** with independent verification | **PASS** — saved and verified, record `a3c3f91e7000050be`; verification searches the list, it does not trust the save |
-| **Interruption and correction** | **PASS** — `Raman` → `Hartley191315` applied; a superseded turn's tool call never runs |
+| Model | Valid | Latency | Tokens | Note |
+|---|---|---|---|---|
+| **gemini-3.5-flash-lite** | **3/3** | 1.70s | 1,055 | batches 4 tool calls in one response |
+| gemini-3.1-flash-lite | 3/3 | 1.05s | 1,014 | faster, batches less consistently |
+| gemini-flash-lite-latest | 3/3 | 3.52s | 986 | |
+| gemini-3.5-flash | 2/3 | **15.20s** | 1,182 | too slow to speak to |
+| gemini-flash-latest | 0/3 | — | — | 503 + read timeouts |
+| gemini-3.8-flash | 0/3 | — | — | 503 "experiencing high demand" |
+| groq `qwen/qwen3.8-27b` | **1/5** | 0.40s | ~1,430 | Groq itself rejects its malformed `set_field` |
+| groq `gpt-oss-20b` | 2/4 | — | 1,100 | |
+| groq `gpt-oss-safeguard-20b` | 2/4 | — | 1,090 | |
+| groq `gpt-oss-120b` | 0/4 | — | 1,156 | prose, never a tool call |
+| openrouter `nemotron-3-ultra-550b` | 3/3 | — | — | validated before being made a fallback |
 
-**12 of 12 on Groq, twice.** Record `8733fa2fcd5c4c529` created and verified
-by searching the Contacts list, and the one-contact-per-session guard observed
-refusing a second.
+Groq is faster and has far more requests a day, and is still second: a model
+whose tool calls are rejected four times in five cannot drive a browser, and
+8,000 tokens a minute is five to eight turns.
 
-### Provider failover, tested against real failures
+**Every model in the previous Gemini allowlist was dead** — `gemini-2.5-flash`,
+`gemini-2.5-flash-lite` and `gemini-2.0-flash` all answer 404 "no longer
+available". All three. Nothing had caught it because no Gemini key had ever
+been configured, so that list had never once been exercised. Allowlists are now
+checked by diffing against `GET /models` rather than by waiting for the next
+404 in the logs.
 
-| Test | Result |
-|---|---|
-| A dead primary **provider** is skipped | **PASS** — OpenRouter first, pointed at `particle-ai/particle-1:free` which genuinely 404s now; Groq answered with `fell_back_from: openrouter/particle-ai/particle-1:free` |
-| A throttled model falls to the next **within** a provider | **PASS** — observed `particle-1:free` → `ernie-5.5-flash-preview:free` |
-| Everything refused | **PASS** — reports *why* rather than hanging or inventing a reply |
-| A free model that **stops being free** | **PASS** — see below |
+Free-only enforcement is unchanged: a model id not on its provider's allowlist
+is **refused**, a `402` is reported rather than paid, and the Gemini allowlist
+is flash-lite class only, because pro and preview models are where paid usage
+would begin.
 
-**`particle-ai/particle-1:free` stopped being free during this work.** It had
-been the selected model. OpenRouter now answers:
+## 3. Before and after: model consumption
 
-> 404 — "This model is unavailable for free. The paid version is available
-> now - use this slug instead: `particle-ai/particle-1`"
+One fixed three-utterance scenario — create a contact, correct the surname, ask
+a question mid-workflow — measured from the app's own `llm_usage` log.
 
-The adapter **refused to follow that advice** and fell through to the next free
-model. That is the allowlist doing its job in a case I had not anticipated: a
-free model can stop being free overnight, and the provider will helpfully offer
-the paid slug. It has been removed from the allowlist.
+| | Before | After | Change |
+|---|---|---|---|
+| Model requests | 9 | **5–6** | **−39%** |
+| Total tokens | 13,202 | **6,850–7,942** | **−45%** |
+| Requests per utterance | ~3 | **~1.8** | |
+| Mean prompt tokens per request | 1,430 | 1,391 | |
 
-## Measured latency
+Each request carries the system prompt plus all eight tool schemas, so a
+request saved is ~1,400 tokens saved. Three changes, all of them moving work
+that needs no reasoning out of the model:
 
-Time from sending an utterance to the **first spoken word**, over the public
-tunnel, free model:
+1. **Post-save verification is chained in application code.** Was one or two
+   model requests; now none.
+2. **`request_confirmation` speaks its readback directly.** That text was
+   already generated by the app and then handed to the model to paraphrase — a
+   whole request for a sentence we had already written. A paraphrase can also
+   drift from the values actually in the form, and that is the one sentence in
+   the conversation that must not.
+3. **`open_create_form` reaches the Contacts list itself**, so the model no
+   longer spends a round on `navigate_to_contacts`. It still goes list → click
+   Create rather than jumping to the route, because driving the real UI is the
+   point and a reviewer should see it happen.
 
-On Groq (`qwen/qwen3.8-27b`), two full runs:
+A turn ends as soon as application code has produced the answer — checked after
+the whole response rather than per call, so a batched
+`[set_field, request_confirmation]` still sets the field.
 
-| Turn | Run 1 | Run 2 |
+### A measurement that went backwards first
+
+The first version of change 3 made a cold `open_create_form` take **11.2s**
+instead of 0.5s. Its guard asked whether a create link existed, and immediately
+after login the **dashboard already carries two of them** — so the guard passed,
+the navigation was skipped, and the click waited out its full 10s timeout on a
+dashboard element that never became actionable. Gating on the Contacts list's
+own search box instead: **2.57s** cold, 0.48s warm.
+
+## 4. Deterministic post-save verification
+
+Verification no longer depends on another successful model request. It had
+already failed exactly this way during the previous round: the save succeeded,
+every provider rate-limited a second later, and the record went unverified
+while the user was told the model was unavailable.
+
+`save_contact` now chains the CRM re-read itself and speaks a deterministic
+result. Three outcomes, kept distinct because they ask different things of the
+user:
+
+| Stage | Meaning | What the user hears |
 |---|---|---|
-| Open the CRM, ask for the missing surname | 3.1 s | 2.5 s |
-| Answer a question mid-workflow | 1.7 s | 3.9 s |
-| Set surname + email (3 browser actions) | 3.9 s | 3.0 s |
-| Correction | 3.4 s | 6.0 s |
-| Confirm, save **and verify** | 5.4 s | 13.1 s |
-| **Median** | **3.6 s** | **3.5 s** |
+| `DONE` | re-read the Contacts list and found the record | "Saved and verified. *Name* is in the CRM." |
+| `UNCERTAIN` | the write landed, the confirmation did not come back | "I saved *Name*, but I could not re-open the Contacts list to confirm it. Please check the CRM before adding them again." |
+| `FAILED` | nothing was written | the failure, plainly |
 
-The confirm turn is the slowest because it is four steps — read back, save,
-search the CRM, report — and the 13.1 s outlier is the shared public demo
-being slow, not the model: the probe measures `qwen/qwen3.8-27b` at **0.4 s**
-against OpenRouter's 1.74 s.
+`UNCERTAIN` is new. `mark_failed()` had been used for both a failed save and a
+failed verification, which is a lie in both directions: "failed" after a
+successful write invites a duplicate, and "done" without a re-read is the save
+vouching for itself. `saves_completed` increments on the **save**, so a retry
+after an uncertain outcome is refused rather than writing a second record.
 
-What was removed to get there: the model was calling `read_form` immediately
-before `request_confirmation`, which reads the details back anyway — a wasted
-browser round trip and a wasted model step, which on a free model is a second
-of silence. Verification waits were cut from 30 s to 10 s per attempt with a
-three-way fallback, after a failed verification cost a 63-second turn.
+## 5. Test results
 
-## Graceful failure, verified
+### Automated — 45 pass, 0 fail
 
-| Failure | Behaviour |
+```
+$ uv run pytest -q
+45 passed, 7 skipped
+```
+
+The 7 skipped are the live CRM tests, which need `LIVE=1`.
+
+New regression tests in this round:
+
+| Test | What it pins down |
 |---|---|
-| Model unreachable / no key | Says *"I could not reach the model"* out loud. `ws_smoke.py` asserts it |
-| Model rate-limited | Falls through the validated free chain, shows the switch, and if all are throttled says so plainly — **observed repeatedly for real** |
-| Browser step times out | Reported as a failure, never narrated as done. `open_create_form` retries three ways first |
-| Verification fails | Workflow goes to `failed`; the UI says *"nothing is being reported as saved"* |
-| Duplicate warning | Becomes a question. Nothing is written; one "yes" is enough to proceed |
-| Visitor disconnects | Context released immediately, plus a 30-second expiry sweep for the one whose network just drops |
-| Fourth visitor | Told the demo is full, not dropped |
+| every provider dies immediately after saving | the outcome is still verified and still spoken, and it costs **exactly one** model request |
+| a retry after an uncertain save | cannot write a second record |
+| a provider's tool-call envelope | is echoed back verbatim — ids and all |
+| a plain reply never carries `tool_calls: null` | checked against the old code to confirm it fails there, so it is not vacuous |
+| failed verification | asserts `UNCERTAIN`, and that "verified" is never spoken |
 
-## Remaining limitations
+### Live CRM — 7/7, with a caveat worth stating
 
-- **Groq is primary, and its headroom is smaller than this document first
-  claimed.** The figure here was 30 requests a minute and 14,400 a day. Those
-  are real, but they are not the limit that bites: measured from Groq's own
-  `x-ratelimit` headers on 2026-12-03, the account allows **8,000 tokens a
-  minute**, and one agent turn costs ~1,000–1,500 because the system prompt
-  and all eight tool schemas are resent every request. That is **5–8 turns a
-  minute** before a 429.
+```
+$ LIVE=1 uv run pytest -q tests/test_browser_live.py
+5 passed, 2 failed      (first run)
+2 passed                (the same two, re-run)
+```
 
-  In practice a reviewer talking at a normal pace stays inside it, and the
-  chain falls through to OpenRouter when they do not. But a *rapid* sequence of
-  utterances will cross it, so the fallback chain is load-bearing rather than
-  decorative. OpenRouter is the fallback at 50/day, with **$0** spent.
-- **Only 1 of 4 Groq chat models on this account emits tool calls.** The three
-  `openai/gpt-oss-*` variants all returned prose. Worth noting that they
-  behaved *honestly* — they asked for the missing surname rather than inventing
-  one — but a model that never calls a tool cannot move the browser, so they
-  are unusable here rather than merely weaker. My first Groq allowlist was
-  guessed from memory and three of five ids 404'd; it is now read from
-  `GET /models` on the actual account.
-- **Speech recognition needs Chrome, Edge or Safari.** Firefox ships none, and
-  recognition is server-side: audio leaves the browser. The text box is a full
-  substitute and the UI says so.
-- **One contact per session**, by design, against a shared public demo.
-- **The live view sends ~0.55 frames per second** once identical frames are
-  dropped, rising while the page is actually changing. Not video.
-- **The tunnel URL lives only while `run-public.sh` runs.** Cloud Run is the
-  permanent option; the image already fits it and is not provisioned.
-- **Not production-hardened.** One process, no accounts, no persistence.
+Both failures were *"The CRM demo did not finish loading the sign-in"* — the
+shared public demo timing out while I was driving several browsers at it
+concurrently. Re-run on a quiet CRM, both pass. Reported as 5+2 rather than a
+clean 7/7 because that is what happened.
+
+### End-to-end acceptance — 12/12, through the public URL
+
+```
+$ uv run python tests/e2e_scenarios.py https://shahzaibs-macbook-pro.tail9a9077.ts.net
+=== 12/12 scenario checks passed ===
+```
+
+Named checks captured from that run:
+
+| | |
+|---|---|
+| a correction overwrites the field | **PASS** — `{'firstName': 'Priya', 'lastName': 'Hartley163110', …}` |
+| no save is ever attempted before a read-back | **PASS** |
+| an explicit yes mints the confirmation | **PASS** |
+| it saved through the real UI | **PASS** — `save_contact`, `verify_contact_saved` |
+| success only after INDEPENDENT verification | **PASS** — `record=ee2b015e834d2ca9c stage=done` |
+| a second contact in one session is refused | **PASS** — no second save executed |
+| live frames arrived throughout | **PASS** — 30 frames |
+
+The script's own tally is 12/12 and it exited 0; the five earlier lines
+scrolled before the log was captured, so only these seven are quoted.
+
+Measured latency to the first spoken word: **median 2.2s**, min 1.2s, max 13.5s.
+The 13.5s is the first utterance of a cold session, which includes the browser
+logging in to the CRM.
+
+### the brief's requirements
+
+| Requirement | Evidence |
+|---|---|
+| Voice-driven CRM navigation | the pipeline is verified end to end; **speech input and output are manual checks, still outstanding** |
+| Contact creation from conversational instructions | e2e, saved `ee2b015e834d2ca9c` through the real UI |
+| Missing information and clarification | asks for the surname rather than inventing one — probed per model as a selection criterion |
+| Correcting information before saving | e2e correction check |
+| Out-of-order questions and interruptions | mid-workflow question answered in 1.2s then the workflow resumed; epoch discards superseded tool calls |
+| Explicit confirmation before saving | no save before a read-back; the token is server-minted and single-use |
+| Independent verification | the verifier re-reads the Contacts list; now runs without the model |
+| Unsupported requests and provider failures | fallback chain observed on real 429s and 400s; one contact per session refused with a reason |
+
+## 6. Remaining manual checks — yours
+
+[`VOICE-CHECKLIST.md`](VOICE-CHECKLIST.md): microphone capture, audible speech
+output, and barge-in. I cannot grant a microphone permission or speak into one.
+**Acceptance is not complete until those pass**, and nothing above claims them.
+
+## 7. Known limitations
+
+- **The Mac must be awake and online.** `run-stable.sh` holds off idle sleep,
+  but nothing stops a lid close on battery. This is the real cost of zero-cost
+  hosting.
+- **Groq's binding limit is 8,000 tokens a minute**, which is five to eight
+  turns. A rapid sequence of utterances crosses it and the chain falls through.
+  The fallback chain is load-bearing, not decorative.
+- **OpenRouter is at 15 of 50 for today.** It is the third hop and rarely
+  reached, but a day of heavy testing can exhaust it.
+- **Gemini publishes no rate-limit headers**, so its 250/day and 10/min are
+  documented figures I could not verify from the API.
+- **One workflow**: creating a contact. Done properly rather than broadly.
+- **Speech recognition needs Chrome, Edge or Safari.** Firefox has none, and
+  recognition is server-based — audio leaves the browser. The text box does
+  exactly the same thing.
+- **It writes to a shared public demo.** Synthetic data only, one contact per
+  session, nothing destructive.
+- **Three concurrent sessions**, 15 minutes each. Fine for one reviewer, not
+  for a widely shared link.
+- **Not production-hardened.** A hiring prototype: no accounts, no persistence,
+  one process.

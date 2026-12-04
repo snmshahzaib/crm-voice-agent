@@ -1,5 +1,8 @@
 # CRM Voice Agent
 
+**Live: https://shahzaibs-macbook-pro.tail9a9077.ts.net** — a browser is all you
+need; no account, no login.
+
 Speak to it; it drives the **real** [EspoCRM demo](https://demo.us.espocrm.com/)
 in a real Chromium, fills in a contact, asks you to confirm, saves, and then
 checks the CRM to see whether the contact is actually there before it tells you
@@ -25,20 +28,22 @@ uv run python phase0/probe_models.py        # pick a model from evidence
 docker compose up --build       # http://127.0.0.1:8080
 ```
 
-Three free providers, tried in order. **Groq first** — no credit card, and
-far roomier than OpenRouter's 50 a *day*. Gemini third at 250/day,
-unconfigured.
+Three free providers, tried in order: **Gemini first**, then Groq, then
+OpenRouter. Active primary is **`gemini-3.5-flash-lite`**.
 
-Groq's binding limit is **tokens, not requests**: measured **8,000 a minute**,
-against ~1,000–1,500 per turn, because the system prompt and all eight tool
-schemas ride along on every request. That is **5–8 turns a minute** before a
-429. So the fallback chain is load-bearing, not decorative — and the figure
-this README used to quote (30/min, 14,400/day) was the one that doesn't
-bite.
+Chosen on measured reliability, not latency. Each candidate had to call a tool
+at all, emit arguments that validate, and not invent a surname nobody gave:
+`gemini-3.5-flash-lite` passed 3/3 at 1.7s and batches four tool calls into one
+response, while Groq's faster `qwen/qwen3.8-27b` passed **1 in 5** — Groq itself
+rejects its malformed `set_field` — and is capped at **8,000 tokens a minute**,
+which is five to eight turns. Full table in [`ACCEPTANCE.md`](ACCEPTANCE.md).
 
-Active: **`groq/qwen/qwen3.8-27b`** (0.4 s), falling back to
-`openrouter/baidu/ernie-5.5-flash-preview:free`. Both validated. All three speak the OpenAI chat-completions shape, so the
-adapter reaches them with a base URL and a key rather than three SDKs.
+All three speak the OpenAI chat-completions shape, so the adapter reaches them
+with a base URL and a key rather than three SDKs. Each one still needed a
+provider-specific fix to the *history* it is sent, and all three bugs were
+hidden by the fallback chain quietly answering from the next provider down:
+Groq rejects `"tool_calls": null`, Gemini rejects a history whose tool calls
+have lost their `thought_signature`, and dead model ids answer 404.
 
 A provider enters the chain **only** once `probe_models.py` has watched its
 model emit a valid tool call. Advertised tool support is metadata: four of nine
@@ -60,11 +65,16 @@ For a public HTTPS URL (no account, no cost):
 commands; a Cloudflare quick tunnel needs nothing but changes hostname on every
 restart. Either way the Mac has to be awake.
 
-Verified working through the tunnel: `wss://` upgrades, login against the real
-CRM, and 18 live frames. The URL lives only while `run-public.sh` runs, which
-suits a scheduled demo; **Cloud Run** is the permanent option — the image
-already listens on `$PORT` and needs no volume — and is not provisioned,
-because it requires billing to be enabled.
+**Funnel is live**, and verified from outside the tailnet rather than from this
+machine: HTTP 200 through both public ingress IPs, a Let's Encrypt certificate
+that validates, WSS carrying 8 JPEG frames over the public path, and an
+independent fetch from off-network that needed no login. The hostname survives
+restarts of the script, the container and the Mac. Details in
+[`OPERATING.md`](OPERATING.md).
+
+The one thing that can take it down is the Mac sleeping, which `run-stable.sh`
+holds off while it runs. **Cloud Run** remains the permanent alternative and is
+**not** provisioned, because it requires billing.
 
 ## Try these three things
 
@@ -113,9 +123,9 @@ FastAPI   ┌─ agent.py      conversation, questions, confirmation
 
 ### The tool vocabulary is the security boundary
 
-Seven tools, Pydantic-validated:
+Eight tools, Pydantic-validated:
 `navigate_to_contacts`, `open_create_form`, `set_field`, `read_form`,
-`save_contact`, `verify_contact_saved`, `cancel_form`.
+`request_confirmation`, `save_contact`, `verify_contact_saved`, `cancel_form`.
 
 There is **no** `click(selector)`, `goto(url)` or `evaluate(js)`. Page content
 is untrusted, and a vocabulary the model can aim anywhere turns a CRM record's
@@ -210,21 +220,24 @@ would be a lie.
 ## Verification
 
 ```sh
-uv run pytest -q                       # 27 fast tests
-LIVE=1 uv run pytest -q                # + 6 against the real CRM
-uv run python tests/ws_smoke.py        # against the running container
+uv run pytest -q                       # 45 fast tests
+LIVE=1 uv run pytest -q                # + 7 against the real CRM
+uv run python tests/e2e_scenarios.py <url>   # 12 acceptance checks, real model
 ```
 
 | | Result |
 |---|---|
-| Guards (`test_guards.py`) | **16 pass** — epoch, tokens, save-once, tool validation |
-| Agent loop (`test_agent_loop.py`) | **11 pass** — corrections, interrupts, refused saves, honest model failure |
-| Live CRM (`test_browser_live.py`) | **6 pass** — login, form round-trip, save + independent verification, verification *failing* for a record that does not exist, off-domain block, duplicate warning |
-| Container (`ws_smoke.py`) | **passes** — socket, 19 live JPEG frames, honest no-model path |
+| Guards (`test_guards.py`) | **20 pass** — epoch, tokens, save-once, tool validation |
+| Agent loop (`test_agent_loop.py`) | **17 pass** — corrections, interrupts, refused saves, honest model failure, provider-outage-after-save, duplicate-retry, history shape |
+| Resilience (`test_resilience.py`) | **8 pass** |
+| Live CRM (`test_browser_live.py`) | **7 pass** — login, form round-trip, save + independent verification, verification *failing* for a record that does not exist, off-domain block, duplicate warning |
+| End-to-end (`e2e_scenarios.py`) | **12/12** through the public URL with a real model |
 
-The two worth noticing are the negative ones: verification **failing** for a
-contact that does not exist (otherwise the verifier is a rubber stamp), and the
-duplicate warning coming back as a question.
+The ones worth noticing are the negative ones: verification **failing** for a
+contact that does not exist (otherwise the verifier is a rubber stamp), the
+duplicate warning coming back as a question, and **every provider dying
+immediately after a save** — the outcome is still verified and still spoken,
+because the verifier no longer needs a model.
 
 ## Model selection
 
@@ -240,12 +253,12 @@ free models advertise `tools`; that is metadata, and this is the evidence.
 - **Speech recognition needs Chrome, Edge or Safari.** Firefox has none, and
   recognition is server-based — audio leaves your browser. The text box does
   exactly the same thing.
-- **Free models are slower and less reliable** than paid ones, and the free
-  tier allows **50 model requests a day** per account with no credits
-  purchased, resetting at 00:00 UTC. The header shows how many are left, and
-  when they run out the agent says exactly that rather than pretending or
-  advising you to retry. The validated fallback chain is tried first.
-  Everything other than the agent's thinking keeps working.
+- **Free tiers are the real constraint.** Gemini is primary at a documented
+  250/day (it publishes no rate-limit headers, so that is not verified from the
+  API); Groq allows 1,000 requests a day but only **8,000 tokens a minute**,
+  which is five to eight turns; OpenRouter is 50 a day. When they run out the
+  agent says exactly that rather than pretending or advising you to retry, and
+  everything other than its thinking keeps working.
 - **It writes to a shared public demo.** Synthetic data only, one contact per
   session, nothing destructive, no bulk action.
 - **The live view sends ~0.55 frames per second** once byte-identical frames

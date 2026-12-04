@@ -34,7 +34,12 @@ logging.basicConfig(
 )
 log = logging.getLogger("main")
 
-app = FastAPI(title="CRM Voice Agent")
+# Docs endpoints OFF. FastAPI serves /docs, /redoc and /openapi.json by
+# default, and once Funnel publishes this they are reachable by anyone on the
+# internet. The schema only ever described /healthz, so nothing secret leaked
+# -- but an interactive API console is not part of the demo, and the smallest
+# public surface that still does the job is the right one.
+app = FastAPI(title="CRM Voice Agent", docs_url=None, redoc_url=None, openapi_url=None)
 _reaper: asyncio.Task | None = None
 
 

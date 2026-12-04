@@ -1,11 +1,23 @@
 # Zero-cost hosting: what I checked, and what to do
 
-**Conclusion first: no free host meets the bar.** Every platform that can run
-Chromium in 2 GB now requires a payment method. Checked against each vendor's
-own documentation on **2026-12-01**, not against free-tier blog posts.
+**Outcome: Tailscale Funnel, live and free.**
 
-So the demo runs on your Mac behind a tunnel. **Tailscale Funnel** gives a
-stable URL for free with no card; it needs two commands from you, below.
+```
+https://shahzaibs-macbook-pro.tail9a9077.ts.net
+```
+
+No free *host* met the bar — every platform that can run Chromium in 2 GB now
+requires a payment method, checked against each vendor's own documentation on
+**2026-12-01**. So the demo runs on your Mac behind a tunnel instead, which
+costs nothing and needs no card.
+
+Funnel needed **two** things switched on, in order, and this is worth recording
+because the first is invisible from the command line: the tailnet must be able
+to issue **TLS certificates** *before* Funnel can be enabled. `tailscale funnel`
+only ever says "Funnel is not enabled on your tailnet", so enabling Funnel
+first looks like the fix and changes nothing — while `tailscale cert` was
+answering `500: your Tailscale account does not support getting TLS certs`.
+With HTTPS on, both came up immediately.
 
 ---
 
@@ -30,7 +42,7 @@ Chromium cannot work with.
 
 ## 2. What to do instead
 
-### Tailscale Funnel — stable URL, free, no card *(recommended)*
+### Tailscale Funnel — stable URL, free, no card *(in use)*
 
 Funnel is *"available for all plans"*, needs no card, and gives a **persistent**
 HTTPS URL of the form `https://<machine>.<tailnet>.ts.net`. That is the
@@ -38,26 +50,23 @@ important difference from a Cloudflare quick tunnel, whose hostname is random
 and changes every single restart — so a link you have already sent stops
 working.
 
-**Two commands, both needing you** (one wants `sudo`, the other a browser
-login, so I could not run them):
+**All of this is done.** Setup was, in order:
 
 ```sh
 sudo brew services start tailscale     # runs tailscaled, and at every boot
-tailscale up                           # opens a browser to authenticate
-```
-
-Then:
-
-```sh
+tailscale up                           # browser login
+# then, in the admin console:
+#   1. DNS -> HTTPS Certificates -> Enable HTTPS      <-- MUST come first
+#   2. the Funnel node attribute for this machine
 ./run-stable.sh
 ```
 
-It detects Tailscale, enables Funnel on port 8080, prints the stable URL and
-writes it to `.public-url`.
-
-If `tailscale funnel` refuses, the tailnet needs **HTTPS certificates** and
-**Funnel** switched on once in the admin console (`DNS` → *Enable HTTPS*, and
-the Funnel node attribute). The command says so when that is the problem.
+Funnel config lives in the Tailscale daemon and **survives reboots**, so
+`run-stable.sh` now finds it already published and simply announces the URL.
+It no longer tries to reconfigure it: the foreground probe it uses to get a
+fast refusal reason also *publishes* the funnel, after which `funnel --bg`
+failed with "listener already exists for port 443" and the script called a
+working tunnel a failure.
 
 Funnel's own limits, from its documentation: ports **443, 8443 and 10000**
 only — we use 443 — and *"traffic sent over a Funnel is subject to
@@ -65,12 +74,18 @@ non-configurable bandwidth limits"*. At our measured **21 MB per 15-minute
 session** that is unlikely to bite, but it is not a published number, so I
 cannot promise it.
 
-### Cloudflare quick tunnel — zero setup, unstable URL *(the fallback)*
+Measured through the live Funnel: **2.7–3.1 s** to `/healthz` via the public
+ingress, against 0.048 s direct on the tailnet. That gap is how you can tell a
+request actually traversed the edge — curling the hostname from this machine
+resolves to the tailnet address and never leaves it, which is a check that
+passes while testing nothing.
 
-Already working, nothing to install, no account. `run-stable.sh` uses it
-automatically when Tailscale is not up, and **supervises** it: if the tunnel
-drops it is restarted and the new URL printed, because it will be a different
-one.
+### Cloudflare quick tunnel — local testing only
+
+Nothing to install, no account, but the hostname is random and changes on every
+restart, so a link already sent stops working. `run-stable.sh` will **not**
+fall back to it silently: it has to be asked for by name with
+`--allow-quick-tunnel`, and it says what it is when you do.
 
 ---
 
@@ -88,7 +103,7 @@ rather than discovering during a recruiter's visit.
 | **Quick-tunnel URLs are disposable.** | Every restart is a new hostname. Do not send one to a recruiter — use Funnel for that |
 | **Tailscale bandwidth is unpublished.** | *"non-configurable bandwidth limits"*. Our 21 MB a session should be far inside it; I cannot prove it |
 
-### The honest recommendation
+### The honest assessment, now that it is running
 
 For **a scheduled call** — you are at the machine anyway — either tunnel is
 fine, and the Cloudflare one needs nothing.
@@ -106,20 +121,22 @@ recruiter can watch immediately and try it live when you are around.
 
 ---
 
-## 4. Model providers: unchanged and already validated
-
-Not re-run — the key arrived last session and the validation is recorded in
-`ACCEPTANCE.md`.
+## 4. Model providers, re-validated 2026-12-04
 
 | | |
 |---|---|
-| **Primary** | `groq/qwen/qwen3.8-27b` — 0.4 s, no card, but **8,000 tokens/min** = 5–8 turns/min |
-| **Fallback** | `openrouter/baidu/ernie-5.5-flash-preview:free` — 50/day, **$0** spent |
-| Validated | 12/12 scenario checks on Groq, twice, through the public URL |
-| Failover | tested against a real failure, not a simulated one |
+| **Primary** | `gemini/gemini-3.5-flash-lite` — 1.7 s, no card, 3/3 on tool-call validation |
+| **Second** | `groq/qwen/qwen3.8-27b` — 0.4 s but **1/5** valid tool calls, and 8,000 tokens/min = 5–8 turns |
+| **Third** | `openrouter/baidu/ernie-5.5-flash-preview:free` — 50/day, **$0** spent |
+| Validated | 12/12 scenario checks through the public URL |
+| Failover | tested against real 429s and 400s, not simulated ones |
 
 Groq's request allowance is generous, but its **8,000 tokens a minute** is
 not: that is 5–8 agent turns before a 429, measured from its own
-`x-ratelimit` headers. So the model side is not as solid as this document
-previously claimed — the fallback chain carries real load. **Hosting is still
-the weaker of the two.**
+`x-ratelimit` headers. That is why Gemini is now primary — 3/3 valid tool
+calls against Groq's 1/5 — and why the chain carries real load rather than
+sitting idle.
+
+**Hosting is no longer the weak point; the Mac being awake is.** The URL is
+stable and public, and the only thing that reliably takes it down is a lid
+close.

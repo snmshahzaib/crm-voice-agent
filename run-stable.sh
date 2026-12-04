@@ -12,8 +12,11 @@
 #   3. Holds off idle sleep with `caffeinate`, because a sleeping Mac is an
 #      unreachable demo and that is the likeliest way this goes wrong.
 #
-# Ctrl-C releases the sleep hold and takes the tunnel down. The container keeps
-# running; `docker compose down` stops it.
+# Ctrl-C releases the SLEEP HOLD only. The Funnel config lives in tailscaled
+# and the container is detached, so both keep running and the URL keeps
+# working -- which is what you want for a demo link, and means the Mac will
+# sleep again once this exits. `tailscale funnel --off 8080` unpublishes;
+# `docker compose down` stops the app.
 set -uo pipefail
 
 cd "$(dirname "$0")"
@@ -94,10 +97,12 @@ cleanup() {
   # ran several times and printed "stopping" once per signal.
   [ "$CLEANED" -eq 1 ] && return
   CLEANED=1
-  printf '\n==> stopping\n'
+  printf '\n==> releasing the sleep hold (tunnel and container stay up)\n'
   kill "$CAFFEINATE_PID" 2>/dev/null
   kill "${TUNNEL_PID:-0}" 2>/dev/null
-  rm -f "$URL_FILE"
+  # $URL_FILE is deliberately NOT removed: the Funnel config outlives this
+  # process, so the URL in it is still correct and still serving. Deleting it
+  # would say the opposite.
 }
 trap cleanup EXIT INT TERM
 
@@ -152,6 +157,36 @@ print((json.load(sys.stdin).get("Self") or {}).get("DNSName", "").rstrip("."))
 
   say "using Tailscale Funnel (stable URL)"
 
+  # Is it already published? Funnel config lives in tailscaled and SURVIVES
+  # reboots, so after the first successful run this is the normal path.
+  #
+  # Checked before anything is configured, because the foreground preflight
+  # below genuinely publishes the funnel while it runs and leaves that config
+  # behind when killed -- after which `funnel --bg` fails with "listener
+  # already exists for port 443" and the script called a working tunnel a
+  # failure.
+  funnel_published() {
+    local status
+    status="$(tailscale funnel status 2>/dev/null || true)"
+    [[ "$status" == *"https://${HOST_TS}"* && "$status" == *"127.0.0.1:${PORT}"* ]]
+  }
+
+  announce_url() {
+    URL="https://${HOST_TS}"
+    printf '%s\n' "$URL" > "$URL_FILE"
+    printf '\n  PUBLIC URL (stable): %s\n' "$URL"
+    printf '  Unchanged by restarting this script, the container or the Mac.\n'
+    printf '\n  Ctrl-C releases the sleep hold. The tunnel and container stay up.\n'
+    # Funnel runs inside the Tailscale daemon, so there is no child process to
+    # supervise. This loop only holds the sleep lock open.
+    while :; do sleep 60; done
+  }
+
+  if funnel_published; then
+    printf '  already published\n'
+    announce_url
+  fi
+
   # `tailscale funnel --bg` does NOT report a refusal. When Funnel is not
   # permitted for the tailnet it BLOCKS AND RETRIES, writing nothing at all --
   # so the watchdog fired on an EMPTY /tmp/funnel.out and the one thing worth
@@ -184,19 +219,18 @@ print((json.load(sys.stdin).get("Self") or {}).get("DNSName", "").rstrip("."))
     fail "tailscale funnel did not come up, and did not say why."
   fi
 
-  if with_timeout 25 tailscale funnel --bg "$PORT" >/tmp/funnel.out 2>&1; then
-    URL="https://${HOST_TS}"
-    printf '%s\n' "$URL" > "$URL_FILE"
-    printf '\n  PUBLIC URL (stable): %s\n' "$URL"
-    printf '  Unchanged by restarting this script, the container or the Mac.\n'
-    printf '\n  Ctrl-C to take it down.\n'
-    # Funnel runs inside the Tailscale daemon, so there is no child process to
-    # supervise. This loop only holds the sleep lock open.
-    while :; do sleep 60; done
+  # The preflight published it. Confirm from the daemon rather than from the
+  # probe's exit status, which the kill decided.
+  if funnel_published; then
+    announce_url
+  fi
+
+  if with_timeout 25 tailscale funnel --bg "$PORT" >/tmp/funnel.out 2>&1 && funnel_published; then
+    announce_url
   fi
 
   printf '\n%s\n' "$(cat /tmp/funnel.out 2>/dev/null)" >&2
-  fail "Funnel is permitted but 'funnel --bg' did not come up within 25s."
+  fail "Funnel is permitted but did not end up published on port ${PORT}."
 fi
 
 if [ "$ALLOW_QUICK" -ne 1 ]; then

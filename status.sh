@@ -74,10 +74,20 @@ print((json.load(sys.stdin).get("Self") or {}).get("DNSName", "").rstrip("."))
   if [[ "$FUNNEL_STATUS" == *"https://"* ]]; then
     ok "Funnel is published"
     printf '%s\n' "$FUNNEL_STATUS" | sed 's/^/    /' | head -6
-    if curl -fsS -m 10 "https://${HOST}/healthz" >/dev/null 2>&1; then
-      ok "reachable from outside at https://${HOST}"
+    # Pinned to the PUBLIC Funnel ingress, resolved by a public resolver.
+    # Curling the hostname from this machine proves nothing: MagicDNS points
+    # it at the tailnet address (100.x) and the request never leaves the
+    # tailnet, so the check passed while the public path was untested. That is
+    # the same shape of false pass the exposure check above once had.
+    INGRESS="$(dig +short @8.8.8.8 "$HOST" 2>/dev/null | grep -E '^[0-9.]+$' | head -1)"
+    if [ -z "$INGRESS" ]; then
+      bad "public DNS does not resolve ${HOST} yet (can take 10 min the first time)"
+    elif [[ "$INGRESS" == 100.* ]]; then
+      bad "public DNS returns a tailnet address (${INGRESS}); Funnel is not fronting it"
+    elif curl -fsS -m 15 --resolve "${HOST}:443:${INGRESS}"            "https://${HOST}/healthz" >/dev/null 2>&1; then
+      ok "reachable from OUTSIDE via Funnel ingress ${INGRESS}"
     else
-      bad "https://${HOST} did not answer (DNS can take 10 min the first time)"
+      bad "ingress ${INGRESS} did not serve https://${HOST}/healthz"
     fi
   else
     bad "Funnel is not published"
