@@ -56,6 +56,18 @@ class RateLimited(LlmUnavailable):
 class ToolCall:
     name: str
     arguments: dict
+    # The provider's own id and any provider-specific envelope, kept so the
+    # assistant turn can be echoed back EXACTLY as it was received.
+    #
+    # Gemini rejects a history whose tool calls have lost their
+    # `extra_content.google.thought_signature`: "Function call is missing a
+    # thought_signature in functionCall parts. This is required for tools to
+    # work correctly." Dropping it meant Gemini served the first request of a
+    # conversation and 400'd on every one after it -- the same shape of bug as
+    # Groq's `tool_calls: null`, and invisible for the same reason: the
+    # fallback chain absorbed it.
+    call_id: str = ""
+    extra: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -67,6 +79,12 @@ class Completion:
     model: str = ""
     provider: str = ""
     fell_back_from: str | None = None
+    # Token usage, as the provider reported it. Carried so consumption can be
+    # MEASURED rather than estimated -- the first estimate of this project's
+    # cost was out by 5x because it was reasoned about instead of read.
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
 
 
 class RateLimiter:
@@ -193,9 +211,13 @@ async def _call(
     if response.status_code == 429:
         raise RateLimited(f"{provider}/{model} is rate-limited right now.")
     if response.status_code >= 400:
+        # 160 characters truncated a Gemini 400 to "[{" and nothing else,
+        # which cost a diagnosis. Providers put the actionable part at the end
+        # of a pretty-printed JSON error, so collapse the whitespace and keep
+        # enough of it to read.
+        detail = " ".join(response.text.split())[:400]
         raise LlmUnavailable(
-            f"{provider} returned {response.status_code} for {model}: "
-            f"{response.text[:160]}"
+            f"{provider} returned {response.status_code} for {model}: {detail}"
         )
 
     body = response.json()
@@ -212,12 +234,31 @@ async def _call(
             # guess at what it meant.
             log.warning("%s/%s returned unparseable arguments: %r", provider, model, args_text[:200])
             continue
-        calls.append(ToolCall(name=fn.get("name") or "", arguments=args))
+        extra = {k: v for k, v in raw.items() if k not in ("id", "type", "function")}
+        calls.append(
+            ToolCall(
+                name=fn.get("name") or "",
+                arguments=args,
+                call_id=raw.get("id") or "",
+                extra=extra,
+            )
+        )
+    usage = body.get("usage") or {}
+    prompt_t = int(usage.get("prompt_tokens") or 0)
+    completion_t = int(usage.get("completion_tokens") or 0)
+    total_t = int(usage.get("total_tokens") or (prompt_t + completion_t))
+    log.info(
+        "llm_usage provider=%s model=%s prompt=%d completion=%d total=%d tools=%d",
+        provider, model, prompt_t, completion_t, total_t, len(calls),
+    )
     return Completion(
         text=(message.get("content") or "").strip(),
         tool_calls=calls,
         model=model,
         provider=provider,
+        prompt_tokens=prompt_t,
+        completion_tokens=completion_t,
+        total_tokens=total_t,
     )
 
 

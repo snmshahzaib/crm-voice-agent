@@ -104,7 +104,21 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = ""
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
-    gemini_model_allowlist: str = "gemini-2.5-flash,gemini-2.5-flash-lite,gemini-2.0-flash"
+    # Read from GET /models on this key and then PROBED, on 2026-12-04. Every
+    # id in the previous list -- gemini-2.5-flash, gemini-2.5-flash-lite,
+    # gemini-2.0-flash -- was DEAD: 404 "This model ... is no longer
+    # available". All three. That list had never been exercised, because no
+    # Gemini key was configured, so nothing had ever caught it.
+    #
+    # Flash-lite class only, deliberately. Those are the documented free tier;
+    # the pro and preview models are where paid usage would start, and "free
+    # models only" is not something to leave to a model id looking harmless.
+    # Excluded after probing: gemini-flash-latest and gemini-3.8-flash (503
+    # "experiencing high demand" plus read timeouts, 0/3 either way), and
+    # gemini-3.5-flash (2/3 valid at a 15.2 s mean -- far too slow to speak to).
+    gemini_model_allowlist: str = (
+        "gemini-3.1-flash-lite,gemini-3.5-flash-lite,gemini-flash-lite-latest"
+    )
 
     # Tried in this order. A provider with no key, or no VALIDATED model, is
     # skipped rather than guessed at.

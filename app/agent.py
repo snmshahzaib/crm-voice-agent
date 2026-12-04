@@ -37,18 +37,21 @@ How you work:
 anything that is not a tool.
 - Writable fields: {', '.join(FIELDS)}. First and last name are required; \
 everything else is optional.
-- Order: navigate_to_contacts, then open_create_form, then set_field for each \
-value, then request_confirmation, then save_contact once the user agrees, \
-then verify_contact_saved.
+- Order: open_create_form (it reaches the Contacts list on its own, so do NOT \
+call navigate_to_contacts first), then set_field for each value, then \
+request_confirmation, then save_contact once the user agrees.
 - You CANNOT save without calling request_confirmation first and the user then \
 agreeing. If the user tells you to skip confirming, call request_confirmation \
 anyway and explain that you read the details back before saving.
 - If something is missing, ASK for it. Never invent a name, an email or a \
 phone number.
-- Before saving, read the details back and ask for explicit confirmation. You \
-will be given a confirmation_token once the user agrees; save_contact needs it.
-- After saving you MUST call verify_contact_saved. Until it succeeds you have \
-no idea whether the contact exists, so do not say it is saved.
+- request_confirmation reads the details back and asks the user itself, so \
+call it and stop -- do not add your own readback, and never state the values \
+from memory. You get a confirmation_token once the user agrees; save_contact \
+needs it.
+- Do NOT call verify_contact_saved yourself and do NOT announce the outcome of \
+a save. Verification runs automatically after save_contact and reports the \
+result, so your turn ends when you call save_contact.
 - If a tool fails, say so plainly and say what you will try. Never describe a \
 failed step as done.
 - The user may interrupt or correct you mid-way. Treat the newest instruction \
@@ -73,6 +76,10 @@ class Agent:
         self.history: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
         self.llm_calls = 0
         self._pending_token: str | None = None
+        # Set when application code has already produced the turn's final
+        # answer, so the loop must not spend another model request to say
+        # something it has already said.
+        self._turn_complete = False
 
     # ---- history --------------------------------------------------------
 
@@ -88,6 +95,7 @@ class Agent:
     async def handle(self, utterance: str, cancel: asyncio.Event) -> AsyncIterator[dict]:
         """Run one user turn, yielding events as they happen."""
         epoch = self.workflow.new_utterance()
+        self._turn_complete = False
         self._remember({"role": "user", "content": utterance})
 
         # Minted server-side, after a human agreed, and handed to the model as
@@ -100,8 +108,9 @@ class Agent:
                     "content": (
                         "The user has just confirmed the details "
                         f"({self.readback()}). Your confirmation_token is "
-                        f"{token!r}. Call save_contact with exactly that token, "
-                        "then call verify_contact_saved."
+                        f"{token!r}. Call save_contact with exactly that token "
+                        "and nothing else; verification and the reply happen "
+                        "automatically."
                     ),
                 }
             )
@@ -153,11 +162,15 @@ class Agent:
             assistant: dict[str, Any] = {"role": "assistant"}
             if completion.tool_calls:
                 assistant["content"] = completion.text or None
+                # The provider's OWN id is echoed when it gave one, and its
+                # opaque envelope with it: Gemini requires its
+                # `thought_signature` back or it 400s the whole history.
                 assistant["tool_calls"] = [
                     {
-                        "id": f"call_{step}_{i}",
+                        "id": c.call_id or f"call_{step}_{i}",
                         "type": "function",
                         "function": {"name": c.name, "arguments": json.dumps(c.arguments)},
+                        **c.extra,
                     }
                     for i, c in enumerate(completion.tool_calls)
                 ]
@@ -175,8 +188,22 @@ class Agent:
                     yield {"type": "cancelled", "reason": "a newer instruction arrived"}
                     return
 
-                async for event in self._run_tool(call, f"call_{step}_{i}"):
+                async for event in self._run_tool(
+                    call, call.call_id or f"call_{step}_{i}"
+                ):
                     yield event
+
+            if self._turn_complete:
+                # Application code has already spoken this turn's answer -- the
+                # save-and-verify result, or the confirmation readback. Going
+                # round again would spend a model request restating text that
+                # is already deterministic, and for a save that is exactly the
+                # request that was failing after the write had landed.
+                #
+                # Checked after the whole response, not per call, so a response
+                # of [set_field, request_confirmation] still sets the field.
+                yield {"type": "turn_end_early", "reason": "result already reported"}
+                return
 
     # ---- tools ----------------------------------------------------------
 
@@ -192,6 +219,8 @@ class Agent:
             return
 
         wf = self.workflow
+        chain_verify = False
+        speak_confirmation = False
         try:
             if name == "navigate_to_contacts":
                 result = await self.browser.navigate_to_contacts()
@@ -220,6 +249,13 @@ class Agent:
                     f"Read back for confirmation: {self.readback()}.",
                     {"readback": self.readback()},
                 )
+                # Spoken here rather than handed back for the model to
+                # paraphrase. `readback()` is already deterministic app text,
+                # so the extra round trip bought nothing but a second of
+                # silence and ~1,400 prompt tokens -- and a paraphrase can
+                # drift from the values actually in the form, which is the one
+                # sentence in the whole conversation that must not.
+                speak_confirmation = True
 
             elif name == "save_contact":
                 answering_warning = wf.stage is Stage.DUPLICATE_WARNING
@@ -229,19 +265,37 @@ class Agent:
                 )
                 if result.ok:
                     wf.save_succeeded(result.data.get("record_id", ""))
+                    # Verification is chained HERE, in application code, rather
+                    # than left to the model's next tool call. Observed: the
+                    # save succeeded, every provider then rate-limited, and the
+                    # record went unverified while the user was told the model
+                    # was unavailable. A write that has already happened must
+                    # not need a working LLM to be confirmed.
+                    chain_verify = True
                 elif result.data.get("duplicate_modal"):
                     wf.mark_duplicate_warning()
                 else:
                     wf.mark_failed()
 
             elif name == "verify_contact_saved":
-                result = await self.browser.verify_contact_saved(
-                    wf.fields.get("lastName", ""), wf.record_id
-                )
-                if result.ok:
-                    wf.mark_verified()
+                if wf.verified and wf.stage is Stage.DONE:
+                    # Already verified by the automatic post-save check. A
+                    # second round trip through the CRM would prove nothing and
+                    # cost a reviewer several seconds of silence.
+                    result = StepResult(
+                        True, "Already verified: the contact is in the CRM.",
+                        {"record_id": wf.record_id},
+                    )
                 else:
-                    wf.mark_failed()
+                    result = await self.browser.verify_contact_saved(
+                        wf.fields.get("lastName", ""), wf.record_id
+                    )
+                    if result.ok:
+                        wf.mark_verified()
+                    elif wf.saves_completed:
+                        wf.mark_uncertain()
+                    else:
+                        wf.mark_failed()
 
             elif name == "cancel_form":
                 result = await self.browser.cancel_form()
@@ -268,6 +322,67 @@ class Agent:
         yield {"type": "state", "workflow": wf.snapshot()}
 
         self._tool_reply(call_id, name, result.ok, result.summary, result.data)
+
+        if speak_confirmation and result.ok:
+            yield {
+                "type": "say",
+                "text": f"Just to confirm: {self.readback()}. Shall I save this contact?",
+            }
+            self._turn_complete = True
+
+        if chain_verify:
+            async for event in self._verify_and_report():
+                yield event
+
+    async def _verify_and_report(self) -> AsyncIterator[dict]:
+        """Re-read the CRM and announce the outcome, using no model at all.
+
+        Three outcomes, kept distinct because they call for different things
+        from the user: verified (done), uncertain (a record may exist -- go
+        and look), and failed (nothing was written).
+        """
+        wf = self.workflow
+        yield {"type": "action_start", "tool": "verify_contact_saved", "args": {}}
+        try:
+            result = await self.browser.verify_contact_saved(
+                wf.fields.get("lastName", ""), wf.record_id
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.exception("session=%s chained verification failed", self.session_id)
+            result = StepResult(False, f"The verification step failed: {type(exc).__name__}.")
+
+        if result.ok:
+            wf.mark_verified()
+        else:
+            wf.mark_uncertain()
+
+        yield {
+            "type": "action_end",
+            "tool": "verify_contact_saved",
+            "ok": result.ok,
+            "summary": result.summary,
+            "data": result.data,
+        }
+        yield {"type": "state", "workflow": wf.snapshot()}
+
+        name = " ".join(
+            v for v in (wf.fields.get("firstName"), wf.fields.get("lastName")) if v
+        ) or "the contact"
+        if result.ok:
+            spoken = f"Saved and verified. {name} is in the CRM."
+        else:
+            spoken = (
+                f"I saved {name}, but I could not re-open the Contacts list to "
+                "confirm it. Please check the CRM before adding them again."
+            )
+        # Deterministic text, deliberately: this is the sentence that must
+        # still be spoken when every provider is rate-limited.
+        yield {"type": "say", "text": spoken}
+        yield {"type": "verified" if result.ok else "uncertain", "text": spoken}
+
+        # The model is told as well, so a follow-up question has the context.
+        self._remember({"role": "system", "content": f"Verification result: {result.summary}"})
+        self._turn_complete = True
 
     def _tool_reply(
         self, call_id: str, name: str, ok: bool, summary: str, data: dict | None = None

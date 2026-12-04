@@ -19,3 +19,10 @@ phase0/findings/*.json
 # Built frontend (FastAPI serves it; built in the image)
 frontend/dist/
 .public-url
+
+# `tailscale cert <host>` writes the cert AND ITS PRIVATE KEY into the current
+# directory. OPERATING.md documents that command as the way to check HTTPS is
+# enabled, and running it from the repo root drops a real private key here --
+# which is how it happened once.
+*.crt
+*.key

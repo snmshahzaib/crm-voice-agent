@@ -39,6 +39,11 @@ class Stage(str, Enum):
     DUPLICATE_WARNING = "duplicate_warning"
     VERIFYING = "verifying"
     DONE = "done"
+    # Saved, but the CRM could not be re-read to confirm it. NOT the same as
+    # FAILED, and conflating the two is a lie in both directions: "failed"
+    # after a successful write invites a duplicate, and "done" without a
+    # re-read is the save vouching for itself.
+    UNCERTAIN = "uncertain"
     FAILED = "failed"
 
 
@@ -169,6 +174,16 @@ class Workflow:
     def mark_verified(self) -> None:
         self.verified = True
         self.stage = Stage.DONE
+
+    def mark_uncertain(self) -> None:
+        """The write landed; the confirmation did not come back.
+
+        `saves_completed` is already incremented, so the one-contact ceiling
+        still holds -- a retry after this must NOT be allowed to write a second
+        record just because we could not see the first.
+        """
+        self.verified = False
+        self.stage = Stage.UNCERTAIN
 
     def mark_failed(self) -> None:
         self.stage = Stage.FAILED

@@ -16,7 +16,7 @@ import pytest
 from app import llm
 from app.agent import Agent
 from app.browser import StepResult
-from app.workflow import Stage, Workflow
+from app.workflow import Refused, Stage, Workflow
 
 
 class FakeBrowser:
@@ -304,10 +304,20 @@ async def test_a_failed_verification_is_not_reported_as_success(rig):
         return llm.Completion(text="ok")
 
     monkeypatch.setattr(llm, "generate", generate)
-    await drain(agent, "yes save it")
+    events = await drain(agent, "yes save it")
 
     assert workflow.verified is False
-    assert workflow.stage is Stage.FAILED
+    # UNCERTAIN, not FAILED: the write DID land, so calling it a failure would
+    # invite the user to create a second record. Not success either -- nothing
+    # re-read the CRM. The two wrong answers sit on opposite sides of this.
+    assert workflow.stage is Stage.UNCERTAIN
+    assert workflow.saves_completed == 1, "the save happened and must still be counted"
+
+    spoken = " ".join(e.get("text", "") for e in events if e["type"] == "say").lower()
+    assert "could not" in spoken and "check the crm" in spoken
+    assert "verified" not in spoken
+    assert any(e["type"] == "uncertain" for e in events)
+    assert not any(e["type"] == "verified" for e in events)
 
 
 async def test_a_duplicate_warning_becomes_a_question_not_a_failure(rig):
@@ -464,3 +474,141 @@ async def test_a_plain_reply_never_puts_a_null_tool_calls_in_the_history(rig):
                 # No tool calls means content must be a real string, because
                 # content and tool_calls cannot both be absent or null.
                 assert isinstance(message.get("content"), str)
+
+
+async def test_the_outcome_is_reported_when_every_provider_dies_after_saving(rig):
+    """The failure that actually happened in verification, as a test.
+
+    The save succeeded, every free provider rate-limited a second later, and
+    the record went unverified while the user was told the model was
+    unavailable. A write that has already landed must not need a working LLM
+    to be confirmed or reported.
+    """
+    agent, browser, workflow, monkeypatch = rig
+    workflow.record_field("firstName", "Priya")
+    workflow.record_field("lastName", "Raman")
+    workflow.request_confirmation()
+
+    calls = {"n": 0}
+
+    async def dies_after_the_save(messages, **kwargs):  # noqa: ANN001, ANN003
+        calls["n"] += 1
+        token = ""
+        for message in messages:
+            content = message.get("content") or ""
+            if message.get("role") == "system" and "confirmation_token is" in content:
+                token = content.split("confirmation_token is '")[-1].split("'")[0]
+        if calls["n"] == 1 and token:
+            return llm.Completion(tool_calls=[call("save_contact", confirmation_token=token)])
+        # Every provider is gone from here on.
+        raise llm.LlmUnavailable("Every free model I am allowed to use is unavailable.")
+
+    monkeypatch.setattr(llm, "generate", dies_after_the_save)
+    events = await drain(agent, "yes, save it")
+
+    # Verified despite the outage, because the browser did it, not the model.
+    assert ("verify_contact_saved", ("Raman", "rec1")) in browser.calls
+    assert workflow.verified is True
+    assert workflow.stage is Stage.DONE
+
+    spoken = " ".join(e.get("text", "") for e in events if e["type"] == "say").lower()
+    assert "saved and verified" in spoken
+    assert "could not reach the model" not in spoken, (
+        "the outage must not be the last thing the user hears about a verified save"
+    )
+    assert any(e["type"] == "verified" for e in events)
+    assert not any(e["type"] == "error" for e in events)
+
+    # Exactly one model request: the one that decided to save. The announcement
+    # cost nothing, which is why the outage could not reach the user.
+    assert calls["n"] == 1, f"expected 1 model request, got {calls['n']}"
+
+
+async def test_a_retry_after_an_uncertain_save_cannot_write_a_second_record(rig):
+    """Uncertainty must not become a duplicate.
+
+    `saves_completed` is incremented by the save itself, not by the
+    verification, so a user who says "try again" after an uncertain outcome is
+    refused rather than given a second contact.
+    """
+    agent, browser, workflow, monkeypatch = rig
+    browser.verify_result = StepResult(False, "Could not find Raman in the list.")
+    workflow.record_field("firstName", "Priya")
+    workflow.record_field("lastName", "Raman")
+    workflow.request_confirmation()
+
+    async def generate(messages, **kwargs):  # noqa: ANN001, ANN003
+        token = ""
+        for message in messages:
+            content = message.get("content") or ""
+            if message.get("role") == "system" and "confirmation_token is" in content:
+                token = content.split("confirmation_token is '")[-1].split("'")[0]
+        if token:
+            return llm.Completion(tool_calls=[call("save_contact", confirmation_token=token)])
+        return llm.Completion(text="ok")
+
+    monkeypatch.setattr(llm, "generate", generate)
+    await drain(agent, "yes save it")
+    assert workflow.stage is Stage.UNCERTAIN
+    saves_before = workflow.saves_completed
+
+    # The user tries again. The ceiling refuses it before a token can even be
+    # minted -- checked at request_confirmation AND at the save itself.
+    with pytest.raises(Refused):
+        workflow.request_confirmation()
+
+    await drain(agent, "yes, save it again")
+
+    assert workflow.saves_completed == saves_before, "a second record was written"
+    saves = [c for c in browser.calls if c[0] == "save_contact"]
+    assert len(saves) == 1, f"save_contact ran {len(saves)} times"
+
+
+async def test_a_providers_tool_call_envelope_is_echoed_back_verbatim(rig):
+    """Gemini 400s a history whose tool calls lost their thought_signature.
+
+    "Function call is missing a thought_signature in functionCall parts. This
+    is required for tools to work correctly." It served the first request of
+    every conversation and rejected all the rest, which the fallback chain hid
+    -- exactly as it hid Groq's `tool_calls: null`.
+
+    So the provider's own id and its opaque envelope must come back unchanged.
+    """
+    agent, browser, workflow, monkeypatch = rig
+    seen: list[list[dict]] = []
+    SIG = {"extra_content": {"google": {"thought_signature": "abc123=="}}}
+
+    async def capturing(messages, **kwargs):  # noqa: ANN001, ANN003
+        seen.append([dict(m) for m in messages])
+        if len(seen) == 1:
+            tc = llm.ToolCall(
+                name="open_create_form",
+                arguments={},
+                call_id="call_provider_9999",
+                extra=dict(SIG),
+            )
+            return llm.Completion(tool_calls=[tc])
+        return llm.Completion(text="Done.")
+
+    monkeypatch.setattr(llm, "generate", capturing)
+    await drain(agent, "add a contact called Priya Raman")
+
+    assert len(seen) >= 2, "a second request is needed to see the echoed history"
+    assistant = [
+        m for m in seen[-1]
+        if m.get("role") == "assistant" and m.get("tool_calls")
+    ]
+    assert assistant, "the assistant turn with tool calls never reached the history"
+    sent = assistant[-1]["tool_calls"][0]
+
+    assert sent["id"] == "call_provider_9999", (
+        "the provider's own call id was replaced with a locally generated one"
+    )
+    assert sent.get("extra_content") == SIG["extra_content"], (
+        "the provider's opaque envelope was dropped; Gemini rejects this with 400"
+    )
+
+    # The tool reply must reference the SAME id, or the pairing is broken.
+    tool_msgs = [m for m in seen[-1] if m.get("role") == "tool"]
+    assert tool_msgs, "no tool reply was recorded"
+    assert tool_msgs[-1]["tool_call_id"] == "call_provider_9999"

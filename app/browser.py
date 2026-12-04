@@ -217,9 +217,29 @@ class CrmBrowser:
         return StepResult(False, "The Contacts list did not load in time.")
 
     async def open_create_form(self) -> StepResult:
-        """Open the blank create form, with the fallback Phase 0 showed is needed."""
+        """Open the blank create form, with the fallback Phase 0 showed is needed.
+
+        Gets to the Contacts list first if it is not already there, so the
+        caller needs ONE step rather than two. That is a saving in model
+        requests, not just in code: every extra tool call is another full
+        request carrying the system prompt and all eight schemas, and getting
+        from the list to the create button needs no reasoning at all.
+
+        It deliberately still goes list -> click Create rather than jumping
+        straight to the route, because driving the real UI is the point and a
+        reviewer watching the browser should see it happen.
+        """
         page = self._require_page()
         cfg = settings()
+        # Gate on being ON the Contacts list, NOT on a create link existing.
+        # Measured: immediately after login the dashboard already carries TWO
+        # `a[data-name='create']` links of its own, so a presence check passed,
+        # the navigation was skipped, and the click then waited out its full
+        # 10 s on a dashboard element that never became actionable -- 11.2 s to
+        # do what takes 0.5 s from the list. `input.text-filter` is the list's
+        # own search box and is exactly what _open_contacts_list waits for.
+        if not await page.locator("input.text-filter").count():
+            await self._open_contacts_list()
         for attempt in (1, 2, 3):
             try:
                 if attempt == 1:
