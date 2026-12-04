@@ -1,6 +1,7 @@
 # Acceptance results and handover
 
 **Date:** 2026-12-04 · **Live:** https://shahzaibs-macbook-pro.tail9a9077.ts.net
+· **Verification commit:** `b0e7a9b` · **Repo:** `snmshahzaib/crm-voice-agent` (private)
 
 Everything below was run and observed. Nothing here is projected. The one
 thing still outstanding is the manual voice checklist, and it is marked as
@@ -32,8 +33,8 @@ rather than guessed at.
 | **2. Groq** | `qwen/qwen3.8-27b` | 1,000 req/day, **8,000 tokens/min** — measured from `x-ratelimit-limit-tokens`, and the limit that actually bites | fallback |
 | **3. OpenRouter** | `baidu/ernie-5.5-flash-preview:free`, then `nvidia/nemotron-3-ultra-550b-a55b:free` | 50 req/day | last resort |
 
-**Remaining quota at handover:** OpenRouter **15 of 50** for the day, spend
-**$0.00**. Gemini and Groq expose no counter to read. Spent today on probing
+**Remaining quota at handover:** OpenRouter **13 of 50** for the day (resets
+00:00 UTC), spend **$0.00**. Gemini and Groq expose no counter to read. Spent today on probing
 and verification, not by the app being wasteful; OpenRouter is now the third
 hop and is rarely reached.
 
