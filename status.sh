@@ -24,7 +24,18 @@ if q.get("limit"):
 '
 else
   bad "not answering on 127.0.0.1:${PORT}"
-  info "docker compose up -d"
+  # Name the actual cause. A live Funnel in front of a dead backend returns
+  # HTTP 502, and the first time that happened the reason was the DOCKER
+  # DAEMON being down -- which `restart: unless-stopped` cannot fix, because
+  # there is no daemon to do the restarting. "not answering" alone sent me
+  # looking at the tunnel.
+  if ! docker info >/dev/null 2>&1; then
+    bad "the DOCKER DAEMON is down -- this is why the public URL returns 502"
+    info "open -a Docker     # then: docker compose up -d"
+  else
+    info "daemon is up, so this is the container: docker compose up -d"
+    info "docker compose logs --tail 40"
+  fi
 fi
 
 RESTARTS="$(docker inspect crm-voice-agent-app-1 --format '{{.RestartCount}}' 2>/dev/null)"
@@ -102,8 +113,31 @@ printf '\n== sleep ==\n'
 # Same pipefail/SIGPIPE trap as the Funnel check above: this reported "NOT
 # held off" while pmset itself showed the assertion held.
 ASSERTIONS="$(pmset -g assertions 2>/dev/null || true)"
-if [[ "$ASSERTIONS" =~ PreventUserIdleSystemSleep[[:space:]]+1 ]]; then
-  ok "idle sleep is held off"
+# Held by WHOM matters. coreaudiod holds this assertion whenever audio is
+# playing, so "1" on its own does not mean the demo's own hold is in place --
+# it can disappear the moment a video stops.
+# The hold must be OURS: a caffeinate whose parent is run-stable.sh or
+# keepalive.sh. Checking only that "some caffeinate exists" reported a pass
+# while the real holder was an unrelated `caffeinate -i -t 300` that expires
+# in five minutes -- and our own child had been killed. Same false-pass shape
+# as the exposure and Funnel checks.
+OURS=""
+for pid in $(pgrep -x caffeinate 2>/dev/null); do
+  ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+  [ -z "$ppid" ] && continue
+  parent="$(ps -o command= -p "$ppid" 2>/dev/null)"
+  case "$parent" in
+    *run-stable.sh*|*keepalive.sh*) OURS="$pid (parent: $parent)" ;;
+  esac
+done
+
+if [ -n "$OURS" ]; then
+  ok "idle sleep is held off by our own caffeinate"
+  info "$OURS"
+elif [[ "$ASSERTIONS" =~ PreventUserIdleSystemSleep[[:space:]]+1 ]]; then
+  bad "sleep IS held, but not by us -- it will lapse without warning"
+  info "something else is holding it (audio, a timed caffeinate, Docker)."
+  info "Start ours: ./run-stable.sh"
 else
   bad "idle sleep is NOT held off — the demo will go unreachable"
   info "./run-stable.sh holds it while running"
