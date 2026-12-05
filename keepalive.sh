@@ -23,6 +23,60 @@ nap() {
   wait $! 2>/dev/null
 }
 
+# `docker` HANGS when the daemon is wedged -- the socket exists and nothing
+# answers -- and a hang in a launchd agent stalls this whole loop. macOS has
+# no timeout(1), so bound it here.
+bounded() {
+  local secs="$1"; shift
+  "$@" >/dev/null 2>&1 &
+  local pid=$! w=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$w" -ge "$secs" ]; then
+      kill -9 "$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null
+      return 124
+    fi
+    sleep 1
+    w=$((w + 1))
+  done
+  wait "$pid"
+}
+
+daemon_up() { bounded 15 docker ps; }
+
+# Starting the Docker ENGINE is not what `open -a Docker` does. Measured: with
+# Docker Desktop's UI already running, `open -a Docker` merely opened the
+# dashboard (the process shows `--reason=open-tray`) and the engine never
+# started -- this agent retried for nine minutes and got nowhere, and the
+# recovery had to be done by hand.
+#
+# `docker desktop start` is the supported way (Docker Desktop 4.37+). It has
+# its own trap: when the UI is up but the engine is wedged it answers "Docker
+# Desktop is already running" and does nothing. A stop-then-start clears that,
+# and is what actually unwedged it, so that is the second attempt.
+start_docker() {
+  DOCKER_ATTEMPTS=$((DOCKER_ATTEMPTS + 1))
+  if ! command -v docker >/dev/null 2>&1; then
+    log "docker CLI not on PATH; cannot start the engine"
+    return 1
+  fi
+
+  if [ "$DOCKER_ATTEMPTS" -ge 3 ]; then
+    log "engine still down after $DOCKER_ATTEMPTS tries; stop-then-start to clear a wedged UI"
+    bounded 90 docker desktop stop
+    nap 5
+    DOCKER_ATTEMPTS=0
+  fi
+
+  if bounded 120 docker desktop start; then
+    log "docker desktop start returned"
+  else
+    log "docker desktop start timed out or is unavailable; falling back to open -a Docker"
+    bounded 20 open -a Docker || log "could not launch Docker.app either"
+  fi
+}
+DOCKER_ATTEMPTS=0
+
 log "keepalive starting"
 
 # Hold off idle sleep for as long as this agent lives.
@@ -39,17 +93,18 @@ trap 'log "signalled; releasing the sleep hold"; cleanup; exit 0' INT TERM
 log "sleep hold held by caffeinate pid $CAFFEINATE_PID"
 
 while :; do
-  if ! docker info >/dev/null 2>&1; then
-    log "docker daemon is down; asking Docker Desktop to start"
-    open -a Docker >/dev/null 2>&1 || log "could not launch Docker.app"
+  if ! daemon_up; then
+    log "docker daemon is down (attempt $((DOCKER_ATTEMPTS + 1)))"
+    start_docker
     nap 20
     continue
   fi
+  DOCKER_ATTEMPTS=0
 
   if ! curl -fsS -m 10 "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; then
     log "app is not answering; bringing the container up"
-    docker compose up -d >>/tmp/crm-keepalive-compose.log 2>&1 \
-      || log "docker compose up failed (see /tmp/crm-keepalive-compose.log)"
+    bounded 180 docker compose up -d \
+      || log "docker compose up failed or timed out"
     nap 15
     continue
   fi

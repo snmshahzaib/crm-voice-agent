@@ -99,12 +99,24 @@ cleanup() {
   CLEANED=1
   printf '\n==> releasing the sleep hold (tunnel and container stay up)\n'
   kill "$CAFFEINATE_PID" 2>/dev/null
-  kill "${TUNNEL_PID:-0}" 2>/dev/null
+  # NOT `kill "${TUNNEL_PID:-0}"`. When TUNNEL_PID is unset -- which is every
+  # Funnel run, since Funnel has no child process to supervise -- that expands
+  # to `kill 0`, and pid 0 means EVERY PROCESS IN THIS PROCESS GROUP. A
+  # cleanup handler that signals its own process group is a cleanup handler
+  # that can take the caller down with it.
+  [ -n "${TUNNEL_PID:-}" ] && [ "${TUNNEL_PID:-0}" -gt 0 ] \
+    && kill "$TUNNEL_PID" 2>/dev/null
   # $URL_FILE is deliberately NOT removed: the Funnel config outlives this
   # process, so the URL in it is still correct and still serving. Deleting it
   # would say the opposite.
 }
-trap cleanup EXIT INT TERM
+# INT and TERM must EXIT, not just clean up. A bash trap returns to where it
+# was interrupted, so the old handler released the sleep hold and then dropped
+# straight back into the hold loop below -- a process that looks alive and
+# protects nothing. That is why `install-autostart.sh` could not stand this
+# script down: its pkill killed the caffeinate and left two of these looping.
+trap cleanup EXIT
+trap 'cleanup; exit 0' INT TERM
 
 # ---------------------------------------------------------------------------
 # The tunnel
@@ -179,7 +191,14 @@ print((json.load(sys.stdin).get("Self") or {}).get("DNSName", "").rstrip("."))
     printf '\n  Ctrl-C releases the sleep hold. The tunnel and container stay up.\n'
     # Funnel runs inside the Tailscale daemon, so there is no child process to
     # supervise. This loop only holds the sleep lock open.
-    while :; do sleep 60; done
+    #
+    # The sleep is backgrounded and waited on because bash defers a trap until
+    # the current foreground child finishes -- a plain `sleep 60` made Ctrl-C
+    # and TERM up to a minute slow to land.
+    while :; do
+      sleep 60 &
+      wait $! 2>/dev/null
+    done
   }
 
   if funnel_published; then

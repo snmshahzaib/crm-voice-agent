@@ -72,6 +72,14 @@ Log: `/tmp/crm-keepalive.log`. Docker Desktop's own "start at login" is also now
 enabled on this Mac (`AutoStart: true`), so the daemon comes back on its own
 after a reboot.
 
+It starts the engine with **`docker desktop start`**, not `open -a Docker`.
+That matters: with Docker Desktop's UI already running, `open -a Docker` only
+opens the dashboard — the process shows `--reason=open-tray` — and the engine
+never starts. The first version of this agent retried that for nine minutes
+and got nowhere. If the engine is still down after three tries it does
+`docker desktop stop` first, because a wedged UI makes `docker desktop start`
+answer "Docker Desktop is already running" and do nothing.
+
 ### Longer form
 
 ```sh
