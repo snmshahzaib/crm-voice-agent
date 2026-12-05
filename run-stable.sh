@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Keep the demo publicly reachable for as long as this Mac is awake.
 #
-# Three things the plain `run-public.sh` does not do:
+# Three things a plain Cloudflare quick-tunnel script does not do:
 #
 #   1. REQUIRES Tailscale Funnel, whose URL is stable across restarts. A
 #      Cloudflare quick tunnel gets a new random hostname every time it starts,

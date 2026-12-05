@@ -4,8 +4,8 @@
 This is the plan to approve or decline.
 
 Why Cloud Run rather than the tunnel: the tunnel URL lives only while
-`run-public.sh` runs on a laptop. A recruiter opening the link at an unknown
-hour needs a URL that does not depend on a machine being awake.
+the tunnel runs on a laptop. Someone opening the link at an unknown hour needs
+a URL that does not depend on a machine being awake.
 
 ---
 

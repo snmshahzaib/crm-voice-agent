@@ -1,7 +1,7 @@
 # Manual voice check — 5 minutes
 
 The one thing I could not verify: I cannot grant microphone permission or speak
-into one. Everything else is covered by 41 automated tests and 7 against the
+into one. Everything else is covered by 45 automated tests and 7 against the
 live CRM. **These nine checks are the remaining gap between "tested" and
 "works".**
 

@@ -7,6 +7,8 @@ authors = [
     { name = "Shahzaib Nadeem", email = "61820487+snmshahzaib@users.noreply.github.com" },
 ]
 requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     # Pinned: the Docker base image bundles the browsers for exactly one
 # Playwright version, and a mismatch fails at browser launch.

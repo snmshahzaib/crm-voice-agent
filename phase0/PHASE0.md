@@ -95,13 +95,12 @@ Consequences, baked in rather than discovered later:
   is never narrated as success. This is the single most important honesty
   requirement in the brief and the demo will genuinely exercise it.
 
-## 6. The employer's reference demo is down
+## 6. No reference implementation to compare against
 
-`the reference demo` returns **"This demo is not available right
-now."** So I cannot copy observed behaviour. What the page does describe is the
-intended shape: *"a deal, brings in contacts from a spreadsheet, sets up a
-follow-up and opens the month's forecast"* — multi-step CRM work driven by
-voice. Our scope is one workflow done properly, which fits.
+The reference demo this project was specified against was unavailable during
+Phase 0, so there was no observed behaviour to copy. The written description
+was the only specification: multi-step CRM work driven by voice. Our scope is
+one workflow done properly, which fits that shape.
 
 ## 7. Free models that advertise tool calling — and why that is not yet proof
 
@@ -177,7 +176,7 @@ that up without you saying yes.**
 The Cloudflare quick tunnel needs no account and costs nothing. It gives a
 public HTTPS URL in seconds. Its honest drawback: the URL lives only while my
 machine and the container are up, so it suits a scheduled demo window rather
-than a link the employer opens next week.
+than a link someone opens unannounced next week.
 
 **Fastest path:** build it Docker-first so it runs identically either way, get
 it working behind a tunnel immediately, and deploy to Cloud Run as soon as you
@@ -185,8 +184,8 @@ approve the account.
 
 ### Blocker 3 — no reference behaviour to match *(minor)*
 
-The employer's demo being down means I am matching their written description
-rather than their implementation.
+With the reference demo unavailable, this is built against the written
+description rather than an observed implementation.
 
 ---
 

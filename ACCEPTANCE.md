@@ -198,7 +198,7 @@ Measured latency to the first spoken word: **median 2.2s**, min 1.2s, max 13.5s.
 The 13.5s is the first utterance of a cold session, which includes the browser
 logging in to the CRM.
 
-### the brief's requirements
+### Original brief requirements
 
 | Requirement | Evidence |
 |---|---|
