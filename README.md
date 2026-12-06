@@ -13,14 +13,24 @@ then checking the CRM itself before it claims anything worked.
 [![WebSocket](https://img.shields.io/badge/transport-WebSocket-FF6600)](https://developer.mozilla.org/docs/Web/API/WebSockets_API)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-### ▶ Live demo — https://shahzaibs-macbook-pro.tail9a9077.ts.net
+![A 45-second walkthrough: a contact request typed in, the agent driving EspoCRM in the live browser stream, a mid-flow surname correction, the read-back, the human "yes", and the post-save search that verifies the record](docs/demo/crm-voice-agent-demo.gif)
 
-> **Self-hosted, and availability is not guaranteed.** It runs on a laptop behind
-> a Tailscale Funnel, so it is reachable only while that machine is awake and
-> online. It also depends on free LLM provider quotas and on a shared public
-> EspoCRM demo that is sometimes slow or unavailable. If the link does not
-> answer, that is expected rather than surprising — see
-> [Known limitations](#known-limitations).
+*45-second walkthrough of the real app, sped up slightly in the GIF
+([full-speed MP4](docs/demo/crm-voice-agent-demo.mp4)). The text box is used here; it
+is the equivalent path to speaking. A request goes in, the agent fills the real
+EspoCRM form while you watch, a correction ("make the surname Hartley") wins, nothing
+is saved until "yes", and success is reported only after the CRM is searched. The
+data is synthetic, against EspoCRM's public demo.*
+
+**At a glance**
+
+| | |
+|---|---|
+| **What it is** | A voice agent that drives a real CRM UI in a real browser, with a human confirmation gate and independent post-save verification |
+| **Stack** | Python 3.12 · FastAPI · Playwright + Chromium · React 19 + TypeScript · WebSocket · Docker |
+| **Engineering highlights** | Constrained, Pydantic-validated tool calling (no `click(selector)`, no `eval(js)`) · Gemini → Groq → OpenRouter failover · single-use confirmation tokens bound to a form hash · turn epochs that discard stale tool calls · verification by re-reading the CRM, with no model involved |
+| **Evidence** | 45 fast tests, 7 live-CRM tests, 12/12 end-to-end scenarios, 9/9 manual voice acceptance checks |
+| **Try it** | `docker compose up --build`, then open http://127.0.0.1:8080 ([Quick start](#quick-start-with-docker)) |
 
 ---
 
@@ -436,8 +446,11 @@ failures:
 
 ## Known limitations
 
-- **The live demo is self-hosted on a laptop.** It is up only while that machine
-  is awake and online. Availability is not guaranteed.
+- **The live demo is self-hosted on a laptop**, behind a Tailscale Funnel:
+  https://shahzaibs-macbook-pro.tail9a9077.ts.net. It is up only while that
+  machine is awake and online, and it also depends on free provider quotas and
+  on the shared EspoCRM demo, so availability is not guaranteed. The recorded
+  walkthrough at the top of this README shows the same flow.
 - **It depends on free provider quotas.** Groq's binding limit is 8,000 tokens a
   minute — five to eight turns — so a rapid exchange falls through the chain.
   OpenRouter allows 50 requests a day.
